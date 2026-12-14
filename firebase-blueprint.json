@@ -1,0 +1,289 @@
+{
+  "entities": {
+    "PlayerProfile": {
+      "title": "PlayerProfile",
+      "description": "Persistent player account, wallet, dynamic progression level, unlocks, customizations, and lifetime arena statistics.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Unique Firebase Authentication player ID."
+        },
+        "username": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16,
+          "description": "Player display name."
+        },
+        "customName": {
+          "type": "boolean"
+        },
+        "isAnonymous": {
+          "type": "boolean"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "coins": {
+          "type": "integer",
+          "description": "Current coin balance."
+        },
+        "xp": {
+          "type": "integer",
+          "description": "Total progression experience points earned from gameplay, collection purchases, and achievements."
+        },
+        "accountLevel": {
+          "type": "integer",
+          "description": "Derived progression level."
+        },
+        "collectionValue": {
+          "type": "integer",
+          "description": "Total coin value of all purchased customizations, weapons, arenas, characters, and boosts."
+        },
+        "totalSpentCoins": {
+          "type": "integer",
+          "description": "Lifetime coins spent on upgrades and customizations."
+        },
+        "bestScore": {
+          "type": "integer"
+        },
+        "bestTime": {
+          "type": "integer"
+        },
+        "bestKills": {
+          "type": "integer"
+        },
+        "totalKills": {
+          "type": "integer"
+        },
+        "totalBossKills": {
+          "type": "integer"
+        },
+        "totalPvpKills": {
+          "type": "integer"
+        },
+        "maxBlades": {
+          "type": "integer"
+        },
+        "matchesPlayed": {
+          "type": "integer"
+        },
+        "selectedCharacter": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "selectedSkin": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "selectedMap": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "unlockedCharacters": {
+          "type": "array"
+        },
+        "unlockedSkins": {
+          "type": "array"
+        },
+        "unlockedMaps": {
+          "type": "array"
+        },
+        "unlockedFaces": {
+          "type": "array"
+        },
+        "unlockedEyes": {
+          "type": "array"
+        },
+        "unlockedEmojis": {
+          "type": "array"
+        },
+        "unlockedTaunts": {
+          "type": "array"
+        },
+        "purchasedCustomization": {
+          "type": "object"
+        },
+        "adProgress": {
+          "type": "object"
+        },
+        "shopUpgrades": {
+          "type": "object"
+        },
+        "customFace": {
+          "type": "object"
+        },
+        "unlockedAchievements": {
+          "type": "array"
+        },
+        "deathMessage": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "publicKillAnnounce": {
+          "type": "boolean"
+        },
+        "settings": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "username",
+        "coins",
+        "xp",
+        "accountLevel",
+        "totalKills",
+        "bestScore",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CoinTransaction": {
+      "title": "CoinTransaction",
+      "description": "Immutable coin and progression XP transaction ledger entry preventing duplicate rewards.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string"
+        },
+        "txId": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["purchase", "match_reward", "ad_reward", "ad_unlock", "achievement", "respawn"]
+        },
+        "amount": {
+          "type": "integer"
+        },
+        "balanceAfter": {
+          "type": "integer"
+        },
+        "xpAwarded": {
+          "type": "integer"
+        },
+        "itemKey": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 96
+        },
+        "serverVerified": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "txId", "type", "amount", "balanceAfter", "xpAwarded", "createdAt"]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public competitive ranking document synced automatically from verified player stats (contains no PII).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16
+        },
+        "accountLevel": {
+          "type": "integer"
+        },
+        "xp": {
+          "type": "integer"
+        },
+        "rankTitle": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "characterId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "skinId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "colorTheme": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "collectionValue": {
+          "type": "integer"
+        },
+        "bestScore": {
+          "type": "integer"
+        },
+        "bestTime": {
+          "type": "integer"
+        },
+        "bestKills": {
+          "type": "integer"
+        },
+        "totalKills": {
+          "type": "integer"
+        },
+        "bossesDefeated": {
+          "type": "integer"
+        },
+        "pvpKills": {
+          "type": "integer"
+        },
+        "matchesPlayed": {
+          "type": "integer"
+        },
+        "achievementsCount": {
+          "type": "integer"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "name",
+        "accountLevel",
+        "xp",
+        "totalKills",
+        "bestScore",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/players/{playerId}": {
+      "schema": { "$ref": "#/entities/PlayerProfile" },
+      "description": "Owner-isolated player account, progression, customization unlocks, and statistics."
+    },
+    "/players/{playerId}/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/CoinTransaction" },
+      "description": "Immutable owner-isolated ledger for coin rewards, purchases, XP gains, and anti-duplicate reward claims."
+    },
+    "/leaderboard/{playerId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Public real-player leaderboard ranked dynamically by kills, score, level, and collection value."
+    }
+  }
+}

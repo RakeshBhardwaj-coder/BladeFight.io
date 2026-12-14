@@ -1,0 +1,92 @@
+[
+  {
+    "name": "Blade640",
+    "characterId": "crimson_knight",
+    "bestScore": 7027,
+    "bestTime": 177,
+    "totalKills": 47,
+    "bossesDefeated": 0,
+    "title": "Grandmaster Executioner",
+    "updatedAt": 1796741469515
+  },
+  {
+    "name": "P2",
+    "characterId": "crimson_knight",
+    "bestScore": 50,
+    "bestTime": 1,
+    "totalKills": 0,
+    "bossesDefeated": 0,
+    "title": "Aspiring Blademaster",
+    "updatedAt": 1796741082882
+  },
+  {
+    "name": "P7",
+    "characterId": "crimson_knight",
+    "bestScore": 25,
+    "bestTime": 1,
+    "totalKills": 0,
+    "bossesDefeated": 0,
+    "title": "Aspiring Blademaster",
+    "updatedAt": 1796741082889
+  },
+  {
+    "name": "P11",
+    "characterId": "crimson_knight",
+    "bestScore": 50,
+    "bestTime": 0,
+    "totalKills": 0,
+    "bossesDefeated": 0,
+    "title": "Aspiring Blademaster",
+    "updatedAt": 1796741082893
+  },
+  {
+    "name": "Blade465",
+    "characterId": "crimson_knight",
+    "bestScore": 2786,
+    "bestTime": 190,
+    "totalKills": 16,
+    "bossesDefeated": 0,
+    "title": "Iron Sentinel",
+    "updatedAt": 1796741291610
+  },
+  {
+    "name": "Rakesh",
+    "characterId": "crimson_knight",
+    "bestScore": 651,
+    "bestTime": 63,
+    "totalKills": 5,
+    "bossesDefeated": 0,
+    "title": "Aspiring Blademaster",
+    "updatedAt": 1796742269281
+  },
+  {
+    "name": "CustomHero",
+    "characterId": "crimson_knight",
+    "bestScore": 25,
+    "bestTime": 1,
+    "totalKills": 0,
+    "bossesDefeated": 0,
+    "title": "Aspiring Blademaster",
+    "updatedAt": 1796741764074
+  },
+  {
+    "name": "LiveTester",
+    "characterId": "crimson_knight",
+    "bestScore": 50,
+    "bestTime": 0,
+    "totalKills": 0,
+    "bossesDefeated": 0,
+    "title": "Aspiring Blademaster",
+    "updatedAt": 1796742211880
+  },
+  {
+    "name": "HostHero",
+    "characterId": "crimson_knight",
+    "bestScore": 75,
+    "bestTime": 1,
+    "totalKills": 0,
+    "bossesDefeated": 0,
+    "title": "Aspiring Blademaster",
+    "updatedAt": 1796742397894
+  }
+]

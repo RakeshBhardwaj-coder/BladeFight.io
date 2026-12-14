@@ -1,0 +1,311 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Fredoka', 'Nunito', system-ui, sans-serif;
+    --font-body: 'Nunito', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', monospace;
+  }
+
+  html, body, #root {
+    width: 100%;
+    height: 100%;
+    height: 100dvh;
+    margin: 0;
+    padding: 0;
+    background-color: #101826;
+    color: #FFFDF7;
+    font-family: var(--font-body);
+    touch-action: manipulation;
+    overscroll-behavior: none;
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Hand-crafted 2D cartoon arcade outlines, panels, and chunky 3D-lip buttons */
+.comic-stroke {
+  text-shadow:
+    -2px -2px 0 #111827,
+     2px -2px 0 #111827,
+    -2px  2px 0 #111827,
+     2px  2px 0 #111827,
+     0px  4px 0 #090D16;
+}
+
+.comic-stroke-sm {
+  text-shadow:
+    -1.5px -1.5px 0 #111827,
+     1.5px -1.5px 0 #111827,
+    -1.5px  1.5px 0 #111827,
+     1.5px  1.5px 0 #111827,
+     0px  2px 0 #090D16;
+}
+
+.cartoon-panel {
+  background-color: #1E2942;
+  border: 3px solid #101521;
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.16),
+    0 6px 0 #090D16,
+    0 14px 28px rgba(0, 0, 0, 0.55);
+}
+
+.cartoon-card {
+  background-color: #253352;
+  border: 2.5px solid #101521;
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.14),
+    0 4px 0 #0A0E17;
+}
+
+.cartoon-well {
+  background-color: #141C2E;
+  border: 2.5px solid #0C111C;
+  box-shadow: inset 0 3px 0 rgba(0, 0, 0, 0.35);
+}
+
+.cartoon-btn {
+  border: 3px solid #101521;
+  box-shadow:
+    inset 0 3px 0 rgba(255, 255, 255, 0.32),
+    0 4px 0 #0A0E17;
+  transition: transform 110ms cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 110ms ease, filter 140ms ease;
+}
+
+.cartoon-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 3px 0 rgba(255, 255, 255, 0.38),
+    0 5px 0 #0A0E17;
+}
+
+.cartoon-btn:active:not(:disabled) {
+  transform: translateY(3px);
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.2),
+    0 1px 0 #0A0E17;
+}
+
+.cartoon-btn-sm {
+  border: 2.5px solid #101521;
+  box-shadow:
+    inset 0 2px 0 rgba(255, 255, 255, 0.28),
+    0 3px 0 #0A0E17;
+  transition: transform 100ms cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 100ms ease, filter 120ms ease;
+}
+
+.cartoon-btn-sm:hover:not(:disabled) {
+  filter: brightness(1.07);
+}
+
+.cartoon-btn-sm:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
+    0 1px 0 #0A0E17;
+}
+
+/* Custom scrollbars for cartoon modal panels */
+.custom-scroll::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+.custom-scroll::-webkit-scrollbar-track {
+  background: rgba(15, 23, 42, 0.6);
+  border-radius: 99px;
+}
+.custom-scroll::-webkit-scrollbar-thumb {
+  background: rgba(251, 191, 36, 0.45);
+  border-radius: 99px;
+  border: 1.5px solid #101521;
+}
+.custom-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(249, 115, 22, 0.75);
+}
+
+@keyframes cartoonPopIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.84) translateY(10px);
+  }
+  70% {
+    opacity: 1;
+    transform: scale(1.03) translateY(-2px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.animate-cartoon-pop {
+  animation: cartoonPopIn 240ms cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+}
+
+@keyframes cartoonDockUp {
+  0% {
+    opacity: 0;
+    transform: translateY(26px) scale(0.95);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-cartoon-dock {
+  animation: cartoonDockUp 320ms cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+}
+
+@keyframes cartoonTitleDrop {
+  0% {
+    opacity: 0;
+    transform: translateY(-24px) scale(0.82) rotate(-2deg);
+  }
+  70% {
+    opacity: 1;
+    transform: translateY(3px) scale(1.04) rotate(0.5deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1) rotate(0deg);
+  }
+}
+
+.animate-cartoon-title {
+  animation: cartoonTitleDrop 360ms cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+}
+
+@keyframes phaseBannerSlam {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.45) rotate(-4deg);
+  }
+  22% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.1) rotate(1deg);
+  }
+  34% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1) rotate(0deg);
+  }
+  78% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1) rotate(0deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -62%) scale(1.14) rotate(0deg);
+  }
+}
+
+.animate-phase-slam {
+  animation: phaseBannerSlam 1.45s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+}
+
+@keyframes killBadgePopFade {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -12px) scale(0.75);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(-50%, 2px) scale(1.08);
+  }
+  26% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+  75% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -14px) scale(0.9);
+  }
+}
+
+.animate-kill-pop {
+  animation: killBadgePopFade 1.0s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes killFeedSlideFade {
+  0% {
+    opacity: 0;
+    transform: translateX(16px) scale(0.95);
+  }
+  15% {
+    opacity: 0.95;
+    transform: translateX(0) scale(1);
+  }
+  75% {
+    opacity: 0.95;
+    transform: translateX(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.9);
+  }
+}
+
+.animate-kill-feed {
+  animation: killFeedSlideFade 1.0s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes killerBarShrink {
+  from {
+    transform: scaleX(1);
+  }
+  to {
+    transform: scaleX(0);
+  }
+}
+
+.animate-killer-bar {
+  transform-origin: left center;
+  animation: killerBarShrink 2s linear forwards;
+}
+
+@keyframes cartoonStripeSlide {
+  0% {
+    background-position: 0 0;
+  }
+  100% {
+    background-position: 36px 0;
+  }
+}
+
+.cartoon-stripes {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    #FFD426 0px,
+    #FFD426 9px,
+    #FF8A1E 9px,
+    #FF8A1E 18px
+  );
+  background-size: 36px 36px;
+  animation: cartoonStripeSlide 0.65s linear infinite;
+}
+
+@keyframes cartoonWobbleSpin {
+  0%, 100% {
+    transform: translateY(0) rotate(-6deg) scale(1);
+  }
+  50% {
+    transform: translateY(-8px) rotate(6deg) scale(1.06);
+  }
+}
+
+.animate-cartoon-wobble {
+  animation: cartoonWobbleSpin 0.9s ease-in-out infinite;
+}

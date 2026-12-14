@@ -1,0 +1,391 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny all access unless explicitly matched
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidIntRange(val, minVal, maxVal) {
+      return val is int && val >= minVal && val <= maxVal;
+    }
+
+    function isValidShortStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isBoundedStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isBoundedIntList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is int);
+    }
+
+    function isValidPlayer(data, playerId) {
+      return data.keys().hasAll([
+        'uid',
+        'username',
+        'coins',
+        'xp',
+        'accountLevel',
+        'collectionValue',
+        'totalSpentCoins',
+        'bestScore',
+        'bestTime',
+        'bestKills',
+        'totalKills',
+        'totalBossKills',
+        'totalPvpKills',
+        'maxBlades',
+        'matchesPlayed',
+        'selectedCharacter',
+        'selectedSkin',
+        'selectedMap',
+        'unlockedCharacters',
+        'unlockedSkins',
+        'unlockedMaps',
+        'unlockedFaces',
+        'unlockedEyes',
+        'unlockedEmojis',
+        'unlockedTaunts',
+        'purchasedCustomization',
+        'adProgress',
+        'shopUpgrades',
+        'customFace',
+        'unlockedAchievements',
+        'deathMessage',
+        'settings',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid',
+        'username',
+        'customName',
+        'isAnonymous',
+        'email',
+        'photoURL',
+        'coins',
+        'xp',
+        'accountLevel',
+        'collectionValue',
+        'totalSpentCoins',
+        'bestScore',
+        'bestTime',
+        'bestKills',
+        'totalKills',
+        'totalBossKills',
+        'totalPvpKills',
+        'maxBlades',
+        'matchesPlayed',
+        'selectedCharacter',
+        'selectedSkin',
+        'selectedMap',
+        'unlockedCharacters',
+        'unlockedSkins',
+        'unlockedMaps',
+        'unlockedFaces',
+        'unlockedEyes',
+        'unlockedEmojis',
+        'unlockedTaunts',
+        'purchasedCustomization',
+        'adProgress',
+        'shopUpgrades',
+        'customFace',
+        'unlockedAchievements',
+        'deathMessage',
+        'settings',
+        'createdAt',
+        'updatedAt'
+      ]) &&
+      data.uid == request.auth.uid &&
+      data.uid == playerId &&
+      isValidShortStr(data.username, 1, 16) &&
+      (!('customName' in data) || data.customName is bool) &&
+      (!('isAnonymous' in data) || data.isAnonymous is bool) &&
+      (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
+      (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500)) &&
+      isValidIntRange(data.coins, 0, 50000000) &&
+      isValidIntRange(data.xp, 0, 50000000) &&
+      isValidIntRange(data.accountLevel, 1, 200) &&
+      isValidIntRange(data.collectionValue, 0, 50000000) &&
+      isValidIntRange(data.totalSpentCoins, 0, 50000000) &&
+      isValidIntRange(data.bestScore, 0, 10000000) &&
+      isValidIntRange(data.bestTime, 0, 86400) &&
+      isValidIntRange(data.bestKills, 0, 100000) &&
+      isValidIntRange(data.totalKills, 0, 5000000) &&
+      isValidIntRange(data.totalBossKills, 0, 500000) &&
+      isValidIntRange(data.totalPvpKills, 0, 5000000) &&
+      isValidIntRange(data.maxBlades, 1, 200) &&
+      isValidIntRange(data.matchesPlayed, 0, 1000000) &&
+      isValidShortStr(data.selectedCharacter, 1, 64) &&
+      isValidShortStr(data.selectedSkin, 1, 64) &&
+      isValidShortStr(data.selectedMap, 1, 64) &&
+      isBoundedStringList(data.unlockedCharacters, 30) &&
+      isBoundedStringList(data.unlockedSkins, 50) &&
+      isBoundedStringList(data.unlockedMaps, 30) &&
+      isBoundedIntList(data.unlockedFaces, 50) &&
+      isBoundedIntList(data.unlockedEyes, 30) &&
+      isBoundedIntList(data.unlockedEmojis, 35) &&
+      isBoundedStringList(data.unlockedTaunts, 30) &&
+      data.purchasedCustomization is map &&
+      data.adProgress is map &&
+      data.shopUpgrades is map &&
+      data.customFace is map &&
+      isBoundedStringList(data.unlockedAchievements, 60) &&
+      isValidShortStr(data.deathMessage, 0, 64) &&
+      data.settings is map;
+    }
+
+    function isValidTransaction(data, playerId, txId) {
+      return data.keys().hasAll([
+        'uid',
+        'txId',
+        'type',
+        'amount',
+        'balanceAfter',
+        'xpAwarded',
+        'itemKey',
+        'description',
+        'serverVerified',
+        'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid',
+        'txId',
+        'type',
+        'amount',
+        'balanceAfter',
+        'xpAwarded',
+        'itemKey',
+        'description',
+        'serverVerified',
+        'createdAt'
+      ]) &&
+      data.uid == request.auth.uid &&
+      data.uid == playerId &&
+      data.txId == txId &&
+      data.type in ['purchase', 'match_reward', 'ad_reward', 'ad_unlock', 'achievement', 'respawn'] &&
+      isValidIntRange(data.amount, -500000, 5000) &&
+      isValidIntRange(data.balanceAfter, 0, 50000000) &&
+      isValidIntRange(data.xpAwarded, 0, 50000) &&
+      isValidShortStr(data.itemKey, 0, 64) &&
+      isValidShortStr(data.description, 0, 96) &&
+      data.serverVerified is bool &&
+      data.createdAt == request.time;
+    }
+
+    function isValidLeaderboardEntry(data, playerId) {
+      return data.keys().hasAll([
+        'uid',
+        'name',
+        'accountLevel',
+        'xp',
+        'rankTitle',
+        'characterId',
+        'skinId',
+        'colorTheme',
+        'collectionValue',
+        'bestScore',
+        'bestTime',
+        'bestKills',
+        'totalKills',
+        'bossesDefeated',
+        'pvpKills',
+        'matchesPlayed',
+        'achievementsCount',
+        'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid',
+        'name',
+        'accountLevel',
+        'xp',
+        'rankTitle',
+        'characterId',
+        'skinId',
+        'colorTheme',
+        'collectionValue',
+        'bestScore',
+        'bestTime',
+        'bestKills',
+        'totalKills',
+        'bossesDefeated',
+        'pvpKills',
+        'matchesPlayed',
+        'achievementsCount',
+        'updatedAt'
+      ]) &&
+      data.uid == request.auth.uid &&
+      data.uid == playerId &&
+      isValidShortStr(data.name, 1, 16) &&
+      isValidIntRange(data.accountLevel, 1, 200) &&
+      isValidIntRange(data.xp, 0, 50000000) &&
+      isValidShortStr(data.rankTitle, 1, 32) &&
+      isValidShortStr(data.characterId, 1, 64) &&
+      isValidShortStr(data.skinId, 1, 64) &&
+      isValidShortStr(data.colorTheme, 1, 32) &&
+      isValidIntRange(data.collectionValue, 0, 50000000) &&
+      isValidIntRange(data.bestScore, 0, 10000000) &&
+      isValidIntRange(data.bestTime, 0, 86400) &&
+      isValidIntRange(data.bestKills, 0, 100000) &&
+      isValidIntRange(data.totalKills, 0, 5000000) &&
+      isValidIntRange(data.bossesDefeated, 0, 500000) &&
+      isValidIntRange(data.pvpKills, 0, 5000000) &&
+      isValidIntRange(data.matchesPlayed, 0, 1000000) &&
+      isValidIntRange(data.achievementsCount, 0, 60) &&
+      data.updatedAt == request.time;
+    }
+
+    // Boot-time connection verification doc
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // Player private profile & progression document (strict owner isolation for PII & wallet)
+    match /players/{playerId} {
+      allow get: if isValidId(playerId) && isOwner(playerId);
+      allow list: if isSignedIn() && resource.data.uid == request.auth.uid;
+
+      allow create: if isVerifiedOwner(playerId) &&
+        isValidId(playerId) &&
+        isValidPlayer(incoming(), playerId) &&
+        incoming().coins <= 2500 &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(playerId) &&
+        isValidId(playerId) &&
+        isValidPlayer(incoming(), playerId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().coins <= existing().coins + 2500 &&
+        incoming().xp >= existing().xp &&
+        incoming().totalKills >= existing().totalKills &&
+        incoming().bestScore >= existing().bestScore &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'username',
+          'customName',
+          'isAnonymous',
+          'email',
+          'photoURL',
+          'coins',
+          'xp',
+          'accountLevel',
+          'collectionValue',
+          'totalSpentCoins',
+          'bestScore',
+          'bestTime',
+          'bestKills',
+          'totalKills',
+          'totalBossKills',
+          'totalPvpKills',
+          'maxBlades',
+          'matchesPlayed',
+          'selectedCharacter',
+          'selectedSkin',
+          'selectedMap',
+          'unlockedCharacters',
+          'unlockedSkins',
+          'unlockedMaps',
+          'unlockedFaces',
+          'unlockedEyes',
+          'unlockedEmojis',
+          'unlockedTaunts',
+          'purchasedCustomization',
+          'adProgress',
+          'shopUpgrades',
+          'customFace',
+          'unlockedAchievements',
+          'deathMessage',
+          'settings',
+          'updatedAt'
+        ]);
+
+      allow delete: if false;
+
+      // Immutable coin & progression ledger subcollection (owner-isolated via bound parent wildcard)
+      match /transactions/{txId} {
+        allow get: if isValidId(playerId) && isValidId(txId) && isOwner(playerId);
+        allow list: if isValidId(playerId) && isOwner(playerId) && request.query.limit <= 100;
+        allow create: if isVerifiedOwner(playerId) &&
+          isValidId(playerId) &&
+          isValidId(txId) &&
+          isValidTransaction(incoming(), playerId, txId) &&
+          existsAfter(/databases/$(database)/documents/players/$(playerId));
+        allow update, delete: if false;
+      }
+    }
+
+    // Public dynamic leaderboard (strictly non-PII game statistics, bounded list queries)
+    match /leaderboard/{playerId} {
+      allow get: if isValidId(playerId);
+      allow list: if request.query.limit <= 100;
+
+      allow create: if isVerifiedOwner(playerId) &&
+        isValidId(playerId) &&
+        isValidLeaderboardEntry(incoming(), playerId) &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedOwner(playerId) &&
+        isValidId(playerId) &&
+        isValidLeaderboardEntry(incoming(), playerId) &&
+        incoming().uid == existing().uid &&
+        incoming().updatedAt == request.time &&
+        incoming().xp >= existing().xp &&
+        incoming().totalKills >= existing().totalKills &&
+        incoming().bestScore >= existing().bestScore &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name',
+          'accountLevel',
+          'xp',
+          'rankTitle',
+          'characterId',
+          'skinId',
+          'colorTheme',
+          'collectionValue',
+          'bestScore',
+          'bestTime',
+          'bestKills',
+          'totalKills',
+          'bossesDefeated',
+          'pvpKills',
+          'matchesPlayed',
+          'achievementsCount',
+          'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+  }
+}
