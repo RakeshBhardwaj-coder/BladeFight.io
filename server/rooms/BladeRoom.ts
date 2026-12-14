@@ -518,6 +518,7 @@ export class BladeRoom extends Room<{
 
     if (isBoss) {
       this.state.bossAlert = e.name;
+      this.fxQueue.push({ t: 'boss_spawn', name: e.name });
       this.fxQueue.push({ t: 'banner', text: `BOSS SPAWNED: ${e.name.toUpperCase()}!` });
     }
   }
@@ -613,9 +614,7 @@ export class BladeRoom extends Room<{
         if (botCmd.attack && p.slashCooldown <= 0) meta.lastSlashAtMs = nowMs;
         applyBladeMovement(p, botCmd, this.mapPhysicsCfg, dt);
       } else {
-        let consumed = false;
         for (const cmd of this.inputs.get(sid)) {
-          consumed = true;
           meta.lastInputCmd.dx = cmd.dx;
           meta.lastInputCmd.dy = cmd.dy;
           meta.lastInputCmd.boost = cmd.boost;
@@ -627,12 +626,6 @@ export class BladeRoom extends Room<{
             meta.lastSlashAtMs = nowMs;
           }
           applyBladeMovement(p, cmd, this.mapPhysicsCfg, dt);
-        }
-        if (!consumed) {
-          // Hold neutral/last directional friction cleanly if no packet arrived on this 60Hz tick
-          meta.lastInputCmd.dash = false;
-          meta.lastInputCmd.attack = false;
-          applyBladeMovement(p, meta.lastInputCmd, this.mapPhysicsCfg, dt);
         }
       }
 
@@ -863,7 +856,7 @@ export class BladeRoom extends Room<{
           } else {
             p.score += 15;
           }
-          this.grantXp(p, 14);
+          this.grantXp(p, 14, sid);
         } else if (orb.kind === 'shield') {
           p.shieldCount = Math.min(3, p.shieldCount + 1);
           p.shieldTimer = 7.0;
@@ -875,7 +868,7 @@ export class BladeRoom extends Room<{
           const val = orb.value || 10;
           p.coins += val;
           p.score += val;
-          this.grantXp(p, Math.round(val * 0.9));
+          this.grantXp(p, Math.round(val * 0.9), sid);
         }
 
         this.state.orbs.delete(oid);
@@ -1014,7 +1007,7 @@ export class BladeRoom extends Room<{
               p.bossKills += 1;
               this.state.bossAlert = '';
             }
-            this.grantXp(p, e.isBoss ? 160 : 40);
+            this.grantXp(p, e.isBoss ? 160 : 40, sid);
             this.fxQueue.push({
               t: 'kill_confirm',
               killerId: sid,
@@ -1077,12 +1070,11 @@ export class BladeRoom extends Room<{
     const ty = Math.max(-ARENA_RADIUS + 60, Math.min(ARENA_RADIUS - 60, victim.y + Math.sin(ang) * dist));
     this.spawnRandomOrb('sword', tx, ty);
     this.fxQueue.push({
-      t: 'scatter_sword',
+      t: 'scatter_swords',
       ox: Math.round(victim.x),
       oy: Math.round(victim.y),
-      tx: Math.round(tx),
-      ty: Math.round(ty),
-      skinKey: `sword_${victim.skinId || 'molten_edge'}`,
+      skinId: victim.skinId || 'molten_edge',
+      pts: [{ x: Math.round(tx), y: Math.round(ty) }],
     });
 
     if (victim.swordCount > 0) {
@@ -1109,7 +1101,7 @@ export class BladeRoom extends Room<{
       const rewardScore = (wasKing ? 180 : 75) + attackerMeta.comboCount * 20;
       attacker.score += rewardScore;
       attacker.coins += wasKing ? 60 : 25;
-      this.grantXp(attacker, wasKing ? 90 : 45);
+      this.grantXp(attacker, wasKing ? 90 : 45, attackerId || undefined);
 
       this.fxQueue.push({
         t: 'kill_confirm',
@@ -1148,24 +1140,41 @@ export class BladeRoom extends Room<{
         killerName,
         killerCharacterId: attacker?.characterId || 'crimson_knight',
         taunt,
+        deathMessage: taunt,
         score: victim.score,
         kills: victim.kills,
         bossKills: victim.bossKills,
         pvpKills: victim.pvpKills,
         coins: victim.coins,
         survivalTime: Math.floor(this.state.matchTime),
+        canRespawn: true,
         isMultiplayer: true,
       });
     }
   }
 
-  private grantXp(p: PlayerStateType, amount: number) {
+  private grantXp(p: PlayerStateType, amount: number, playerId?: string) {
     p.xp += Math.max(0, Math.round(amount));
+    let leveledUp = false;
     while (p.xp >= p.xpToNext) {
       p.xp -= p.xpToNext;
       p.level += 1;
       p.xpToNext = Math.round(100 + p.level * 45);
+      if (p.swordCount < 24) {
+        p.swordCount += 1;
+        p.hp = p.swordCount;
+        p.maxHp = Math.max(p.maxHp, p.swordCount);
+        p.weaponsCsv = `orbit:${p.swordCount}`;
+      }
       this.recalcPlayerScale(p);
+      leveledUp = true;
+    }
+    if (leveledUp && playerId && !p.isBot) {
+      const client = this.clients.find((c) => c.sessionId === playerId);
+      client?.send('level_up', {
+        level: p.level,
+        swordCount: p.swordCount,
+      });
     }
   }
 
@@ -1199,17 +1208,35 @@ export class BladeRoom extends Room<{
         kills: p.kills,
         score: p.score,
         coins: p.coins,
+        bossKills: p.bossKills,
+        pvpKills: p.pvpKills,
         isBot: p.isBot,
         characterId: p.characterId,
       }))
       .sort((a, b) => b.score - a.score || b.kills - a.kills);
 
-    this.broadcast('match_end', {
-      roomCode: this.state.roomCode,
-      mapId: this.state.mapId,
-      standings,
-      winner: standings[0] || null,
-    });
+    const winner = standings[0] || null;
+    const survivalTime = Math.floor(this.state.matchTime);
+
+    for (const client of this.clients) {
+      const me = this.state.players.get(client.sessionId);
+      client.send('match_end', {
+        roomCode: this.state.roomCode,
+        mapId: this.state.mapId,
+        isVictory: Boolean(winner && winner.id === client.sessionId),
+        winnerName: winner?.name || 'Blade Champion',
+        winnerCharacterId: winner?.characterId || 'crimson_knight',
+        score: me?.score ?? 0,
+        kills: me?.kills ?? 0,
+        bossKills: me?.bossKills ?? 0,
+        pvpKills: me?.pvpKills ?? 0,
+        coins: me?.coins ?? 0,
+        survivalTime,
+        matchTime: survivalTime,
+        standings,
+        winner,
+      });
+    }
     void this.syncMatchmakingMetadata();
   }
 }

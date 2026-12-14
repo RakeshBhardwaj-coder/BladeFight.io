@@ -130,7 +130,7 @@ export class PlayerViewPool {
     const body = scene.add.image(0, 0, 'char_crimson_knight');
 
     const nameTxt = scene.add
-      .text(0, -58, 'Warrior', {
+      .text(0, -39, 'Warrior', {
         fontFamily: 'Fredoka, Nunito, sans-serif',
         fontSize: '16px',
         fontStyle: 'bold',
@@ -142,13 +142,13 @@ export class PlayerViewPool {
       })
       .setOrigin(0.5);
 
-    const crown = scene.add.image(0, -82, 'boss_crown');
+    const crown = scene.add.image(0, -58, 'boss_crown');
     crown.setScale(0.92);
     crown.setVisible(false);
 
-    // Lv.1 badge sits BELOW the player
+    // Lv.1 badge sits snugly BELOW the player face
     const lvlBadge = scene.add
-      .text(0, 52, 'Lv.1', {
+      .text(0, 38, 'Lv.1', {
         fontFamily: 'Fredoka, Nunito, sans-serif',
         fontSize: '14px',
         fontStyle: 'bold',
@@ -227,7 +227,7 @@ export class EnemyViewPool {
 
     const body = scene.add.image(0, 0, 'char_crimson_knight');
     const nameTxt = scene.add
-      .text(0, -50, 'Guard', {
+      .text(0, -39, 'Guard', {
         fontFamily: 'Fredoka, Nunito, sans-serif',
         fontSize: '14.5px',
         fontStyle: 'bold',
@@ -239,7 +239,7 @@ export class EnemyViewPool {
       .setOrigin(0.5);
 
     const lvlBadge = scene.add
-      .text(0, 42, 'Lv.1', {
+      .text(0, 38, 'Lv.1', {
         fontFamily: 'Fredoka, Nunito, sans-serif',
         fontSize: '14px',
         fontStyle: 'bold',
@@ -250,7 +250,7 @@ export class EnemyViewPool {
       })
       .setOrigin(0.5);
 
-    const crown = scene.add.image(0, -78, 'boss_crown');
+    const crown = scene.add.image(0, -58, 'boss_crown');
     crown.setVisible(false);
 
     container.add([body, nameTxt, lvlBadge, crown]);

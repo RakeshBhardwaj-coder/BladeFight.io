@@ -519,8 +519,8 @@ export class ArenaScene extends Phaser.Scene {
           soundEngine.play('evolution');
           this.bridge?.onBanner?.(`EVOLVED: ${fx.name}`);
         }
-      } else if (fx.t === 'gratitude') {
-        if (!isDemo && (!fx.playerId || fx.playerId === localId)) {
+      } else if (fx.t === 'gratitude' || fx.t === 'banner') {
+        if (!isDemo && (!fx.playerId || fx.playerId === localId) && fx.text) {
           this.bridge?.onBanner?.(fx.text);
         }
       } else if (fx.t === 'kill_confirm') {
@@ -1005,7 +1005,7 @@ export class ArenaScene extends Phaser.Scene {
           charTexKey,
           botFaceIdx,
           wasAlive: Boolean(p.alive),
-          lvlBaseY: 52,
+          lvlBaseY: 36,
           lvlPhase: Math.random() * TWO_PI,
           orbitAngle: p.orbitAngle || 0,
           stamp,
@@ -1115,19 +1115,17 @@ export class ArenaScene extends Phaser.Scene {
         view.body.setScale(bodyScale * 0.5);
       }
       if (
-        Math.abs((view.lastLabelMult ?? -1) - labelMult) > 0.002 ||
-        Math.abs((view.lastZoomTextScale ?? -1) - zoomTextScale) > 0.002 ||
-        Math.abs((view.lastSwordRange ?? -1) - sRange) > 2
+        Math.abs((view.lastLabelMult ?? -1) - bodyScale) > 0.002 ||
+        Math.abs((view.lastZoomTextScale ?? -1) - zoomTextScale) > 0.002
       ) {
-        view.lastLabelMult = labelMult;
+        view.lastLabelMult = bodyScale;
         view.lastZoomTextScale = zoomTextScale;
         view.lastSwordRange = sRange;
-        // Player Name ABOVE player, Crown above Name, Lv.1 BELOW player
-        const topClear = Math.max(54 * labelMult, sRange * 0.78 + 20 * faceBoost);
-        const bottomClear = Math.max(52 * labelMult, sRange * 0.76 + 18 * faceBoost);
-        const nameY = -topClear - (zoomTextScale - 1) * 12;
-        const crownY = nameY - 22 * zoomTextScale;
-        const levelY = bottomClear + (zoomTextScale - 1) * 12;
+        // Player Name snugly ABOVE face, Crown right above Name, Lv.1 snugly BELOW face
+        const faceHalfH = 30 * bodyScale;
+        const nameY = -(faceHalfH + 9 * zoomTextScale);
+        const crownY = nameY - 19 * zoomTextScale;
+        const levelY = faceHalfH + 8 * zoomTextScale;
         view.lvlBaseY = levelY;
         view.nameTxt.setY(nameY);
         view.crown?.setY(crownY);
@@ -1540,18 +1538,20 @@ export class ArenaScene extends Phaser.Scene {
         view.body.setScale(eBodyScale * 0.5);
       }
       if (
-        Math.abs((view.lastLabelMult ?? -1) - eLabelMult) > 0.002 ||
+        Math.abs((view.lastLabelMult ?? -1) - eBodyScale) > 0.002 ||
         Math.abs((view.lastZoomTextScale ?? -1) - eZoomTextScale) > 0.002
       ) {
-        view.lastLabelMult = eLabelMult;
+        view.lastLabelMult = eBodyScale;
         view.lastZoomTextScale = eZoomTextScale;
-        view.nameTxt.setY((e.isBoss ? -62 : -50) * eLabelMult - (eZoomTextScale - 1) * 14);
-        view.crown?.setY(-78 * eLabelMult - (eZoomTextScale - 1) * 20);
-        view.lvlBaseY = (e.isBoss ? 54 : 42) * eLabelMult + (eZoomTextScale - 1) * 12;
+        const eFaceHalfH = (e.isBoss ? 34 : 30) * eBodyScale;
+        const eNameY = -(eFaceHalfH + 9 * eZoomTextScale);
+        view.nameTxt.setY(eNameY);
+        view.crown?.setY(eNameY - 19 * eZoomTextScale);
+        view.lvlBaseY = eFaceHalfH + 8 * eZoomTextScale;
         view.nameTxt.setScale(eZoomTextScale);
         view.lvlBadge.setScale(eZoomTextScale);
       }
-      view.lvlBadge.y = (view.lvlBaseY ?? (e.isBoss ? 54 : 42)) + Math.sin(now * 0.0042 + (view.lvlPhase || 0)) * 2.5;
+      view.lvlBadge.y = (view.lvlBaseY ?? (e.isBoss ? 44 : 38)) + Math.sin(now * 0.0042 + (view.lvlPhase || 0)) * 1.6;
 
       const burning = Boolean(e.burning);
       if (view.lastBurning !== burning) {

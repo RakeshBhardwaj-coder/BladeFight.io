@@ -201,11 +201,16 @@ class BladeMultiplayerClient {
     room.onMessage('fx', (batch) => {
       if (Array.isArray(batch)) this.emit('fx', batch);
     });
+    room.onMessage('level_up', (payload) => {
+      this.emit('level_up', payload);
+    });
     room.onMessage('died', (payload) => {
       this.emit('died', payload);
+      this.emit('player_killed', payload);
     });
     room.onMessage('match_end', (payload) => {
       this.emit('match_end', payload);
+      this.emit('match_ended', payload);
     });
     room.onMessage('room_error', (payload) => {
       this.lastError = payload?.message || 'Room error';
@@ -226,11 +231,17 @@ class BladeMultiplayerClient {
       this._saveSessionMeta(room);
     });
 
+    room.onStateChange((state) => {
+      this._tryBindLocalReconciler();
+      this.emit('state', state);
+    });
+
     room.onLeave((code) => {
       if (this.room === room) {
         this._cleanupActivePrediction();
         this.room = null;
         this.emit('left', { code });
+        this.emit('leave', { code });
       }
     });
 
@@ -483,7 +494,7 @@ class BladeMultiplayerClient {
   getLiveRoomDetails() {
     if (!this.room) return null;
     const info = this.getRoomShareInfo();
-    const hostId = this.room.state?.hostSessionId || '';
+    const hostId = this.room.state?.hostId || '';
     const localSid = this.room.sessionId;
     let humanCount = 0;
     const members = [];
@@ -496,7 +507,7 @@ class BladeMultiplayerClient {
         swordCount: Number(p.swordCount || 2),
         isLocal: id === localSid,
         isBot,
-        isHost: Boolean(hostId && id === hostId),
+        isHost: Boolean(p.isHost || (hostId && id === hostId)),
       });
     });
     members.sort((a, b) => {

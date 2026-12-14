@@ -44,6 +44,10 @@ export default function RoomModal({
   const [loadingRooms, setLoadingRooms] = useState(false);
   const [liveRoom, setLiveRoom] = useState(() => multiplayerClient.getLiveRoomDetails());
 
+  useEffect(() => {
+    if (selectedMap) setMapChoice(selectedMap);
+  }, [selectedMap]);
+
   const refreshLiveAndOpenRooms = async () => {
     setLiveRoom(multiplayerClient.getLiveRoomDetails());
     if (!inMatch) {
