@@ -10,10 +10,19 @@ import {
   normalizeRoomCode,
   syncBrowserRoomUrl,
 } from './shareLinks.js';
+import { createPeerFallbackRoom, joinPeerFallbackRoom } from './PeerRoomFallback.js';
 
 const ROOM_TYPE = 'blade_room';
 const SESSION_STORAGE_KEY = 'blade_fight_colyseus_session_v1';
 const SERVER_OVERRIDE_STORAGE_KEY = 'blade_fight_colyseus_server_override_v1';
+const DEFAULT_PLAYBLADEFIGHT_COLYSEUS_URL = 'wss://bladefight-server.onrender.com';
+
+function isStaticFrontendWithoutColyseus() {
+  if (typeof window === 'undefined') return false;
+  if (getConfiguredRemoteEndpoint()) return false;
+  const host = String(window.location?.hostname || '').toLowerCase();
+  return /\.(web\.app|firebaseapp\.com|itch\.io|hwcdn\.net|github\.io|netlify\.app)$/i.test(host);
+}
 
 function normalizeEndpointUrl(raw) {
   const trimmed = String(raw || '').trim().replace(/\/+$/, '');
@@ -61,7 +70,11 @@ function getSameOriginWsEndpoint() {
 
 function getConfiguredRemoteEndpoint() {
   const overrideUrl = readDynamicServerOverride();
-  const raw = overrideUrl || normalizeEndpointUrl(import.meta.env.VITE_COLYSEUS_URL);
+  const envUrl = normalizeEndpointUrl(import.meta.env.VITE_COLYSEUS_URL);
+  const host = typeof window !== 'undefined' ? String(window.location?.hostname || '').toLowerCase() : '';
+  const isPlayBladeFightHost =
+    host === 'playbladefight.web.app' || host === 'playbladefight.firebaseapp.com';
+  const raw = overrideUrl || envUrl || (isPlayBladeFightHost ? DEFAULT_PLAYBLADEFIGHT_COLYSEUS_URL : '');
   if (!raw) return '';
   // Avoid Mixed Content blocks when an https:// page has a non-local ws:// env URL
   if (
@@ -388,38 +401,40 @@ class BladeMultiplayerClient {
     this.room = room;
     this.lastError = '';
 
-    // Colyseus v0.18 Prediction + Entity Interpolation (80ms buffer) + Local Rollback Reconciler (50ms smooth)
-    const predict = Predict.get(room, { mode: 'lerp', delay: 80 });
-    this.predict = predict;
-    this.inputHandle = room.input({ type: PlayerInput, mode: 'reliable' });
+    if (!room.isPeerRoom) {
+      // Colyseus v0.18 Prediction + Entity Interpolation (80ms buffer) + Local Rollback Reconciler (50ms smooth)
+      const predict = Predict.get(room, { mode: 'lerp', delay: 80 });
+      this.predict = predict;
+      this.inputHandle = room.input({ type: PlayerInput, mode: 'reliable' });
 
-    const detachPlayers = predict.attachAll('players', {
-      mode: 'lerp',
-      delay: 80,
-      fields: ['x', 'y', 'orbitAngle', 'yaw'],
-      snap: 320,
-    });
-    const detachEnemies = predict.attachAll('enemies', {
-      mode: 'lerp',
-      delay: 80,
-      fields: ['x', 'y', 'orbitAngle'],
-      snap: 320,
-    });
-    this._detachCallbacks.push(detachPlayers, detachEnemies);
-
-    // Watch players collection so the moment local player arrives, bind the Reconciler
-    try {
-      const callbacks = Callbacks.get(room);
-      const unsubAdd = callbacks.onAdd('players', (_player, key) => {
-        if (key === room.sessionId) {
-          this._tryBindLocalReconciler();
-        }
+      const detachPlayers = predict.attachAll('players', {
+        mode: 'lerp',
+        delay: 80,
+        fields: ['x', 'y', 'orbitAngle', 'yaw'],
+        snap: 320,
       });
-      if (typeof unsubAdd === 'function') this._detachCallbacks.push(unsubAdd);
-    } catch {
-      // Fallback: _tryBindLocalReconciler is also checked in tickPrediction()
+      const detachEnemies = predict.attachAll('enemies', {
+        mode: 'lerp',
+        delay: 80,
+        fields: ['x', 'y', 'orbitAngle'],
+        snap: 320,
+      });
+      this._detachCallbacks.push(detachPlayers, detachEnemies);
+
+      // Watch players collection so the moment local player arrives, bind the Reconciler
+      try {
+        const callbacks = Callbacks.get(room);
+        const unsubAdd = callbacks.onAdd('players', (_player, key) => {
+          if (key === room.sessionId) {
+            this._tryBindLocalReconciler();
+          }
+        });
+        if (typeof unsubAdd === 'function') this._detachCallbacks.push(unsubAdd);
+      } catch {
+        // Fallback: _tryBindLocalReconciler is also checked in tickFrame()
+      }
+      this._tryBindLocalReconciler();
     }
-    this._tryBindLocalReconciler();
 
     room.onMessage('fx', (batch) => {
       if (Array.isArray(batch)) this.emit('fx', batch);
@@ -509,7 +524,25 @@ class BladeMultiplayerClient {
 
   async quickPlay(options = {}) {
     await this.leave(false);
-    const joinOpts = this._buildJoinOptions({ ...options, isPrivate: false });
+    const joinOpts = this._buildJoinOptions({
+      ...options,
+      isPrivate: false,
+      roomCode: options.roomCode || generateClientRoomCode(6),
+    });
+
+    if (isStaticFrontendWithoutColyseus()) {
+      try {
+        this.emit('status', 'Creating online arena...');
+        const peerRoom = await createPeerFallbackRoom(joinOpts);
+        this.emit('status', '');
+        return this._attachRoom(peerRoom, joinOpts.mapId);
+      } catch (err) {
+        this.emit('status', '');
+        this.lastError = formatFriendlyNetworkError(err, 'Could not connect to multiplayer arena');
+        return null;
+      }
+    }
+
     try {
       const openRooms = await this.fetchOpenRooms(joinOpts.mode);
       const preferred = openRooms.find(
@@ -519,14 +552,19 @@ class BladeMultiplayerClient {
         const room = await this._withClientFallback((client) => client.joinById(preferred.roomId, joinOpts));
         return this._attachRoom(room, preferred.mapId || joinOpts.mapId);
       }
-      const room = await this._withClientFallback((client) =>
-        client.create(ROOM_TYPE, {
-          ...joinOpts,
-          roomCode: generateClientRoomCode(6),
-        })
-      );
+      const room = await this._withClientFallback((client) => client.create(ROOM_TYPE, joinOpts));
       return this._attachRoom(room, joinOpts.mapId);
     } catch (err) {
+      if (isStaticHostError(err) || isColdStartOrNetworkError(err)) {
+        try {
+          this.emit('status', 'Connecting direct peer room...');
+          const peerRoom = await createPeerFallbackRoom(joinOpts);
+          this.emit('status', '');
+          return this._attachRoom(peerRoom, joinOpts.mapId);
+        } catch {
+          this.emit('status', '');
+        }
+      }
       this.lastError = formatFriendlyNetworkError(err, 'Could not connect to multiplayer arena');
       return null;
     }
@@ -539,10 +577,34 @@ class BladeMultiplayerClient {
       isPrivate: false,
       roomCode: options.roomCode || generateClientRoomCode(6),
     });
+
+    if (isStaticFrontendWithoutColyseus()) {
+      try {
+        this.emit('status', 'Creating online room...');
+        const peerRoom = await createPeerFallbackRoom(joinOpts);
+        this.emit('status', '');
+        return this._attachRoom(peerRoom, joinOpts.mapId);
+      } catch (err) {
+        this.emit('status', '');
+        this.lastError = formatFriendlyNetworkError(err, 'Failed to create public room');
+        return null;
+      }
+    }
+
     try {
       const room = await this._withClientFallback((client) => client.create(ROOM_TYPE, joinOpts));
       return this._attachRoom(room, joinOpts.mapId);
     } catch (err) {
+      if (isStaticHostError(err) || isColdStartOrNetworkError(err)) {
+        try {
+          this.emit('status', 'Connecting direct peer room...');
+          const peerRoom = await createPeerFallbackRoom(joinOpts);
+          this.emit('status', '');
+          return this._attachRoom(peerRoom, joinOpts.mapId);
+        } catch {
+          this.emit('status', '');
+        }
+      }
       this.lastError = formatFriendlyNetworkError(err, 'Failed to create public room');
       return null;
     }
@@ -555,10 +617,34 @@ class BladeMultiplayerClient {
       isPrivate: true,
       roomCode: options.roomCode || generateClientRoomCode(6),
     });
+
+    if (isStaticFrontendWithoutColyseus()) {
+      try {
+        this.emit('status', 'Creating private room...');
+        const peerRoom = await createPeerFallbackRoom(joinOpts);
+        this.emit('status', '');
+        return this._attachRoom(peerRoom, joinOpts.mapId);
+      } catch (err) {
+        this.emit('status', '');
+        this.lastError = formatFriendlyNetworkError(err, 'Failed to create private room');
+        return null;
+      }
+    }
+
     try {
       const room = await this._withClientFallback((client) => client.create(ROOM_TYPE, joinOpts));
       return this._attachRoom(room, joinOpts.mapId);
     } catch (err) {
+      if (isStaticHostError(err) || isColdStartOrNetworkError(err)) {
+        try {
+          this.emit('status', 'Connecting direct peer room...');
+          const peerRoom = await createPeerFallbackRoom(joinOpts);
+          this.emit('status', '');
+          return this._attachRoom(peerRoom, joinOpts.mapId);
+        } catch {
+          this.emit('status', '');
+        }
+      }
       this.lastError = formatFriendlyNetworkError(err, 'Failed to create private room');
       return null;
     }
@@ -576,10 +662,36 @@ class BladeMultiplayerClient {
     }
     await this.leave(false);
     const joinOpts = this._buildJoinOptions({ ...options, roomCode: cleanCode });
+
+    if (isStaticFrontendWithoutColyseus()) {
+      try {
+        this.emit('status', `Joining room ${cleanCode}...`);
+        const peerRoom = await joinPeerFallbackRoom(cleanCode, joinOpts);
+        this.emit('status', '');
+        return this._attachRoom(peerRoom, joinOpts.mapId);
+      } catch (err) {
+        this.emit('status', '');
+        this.lastError = err?.message || `Room ${cleanCode} has expired or was not found.`;
+        return null;
+      }
+    }
+
     try {
       const room = await this._withClientFallback((client) => client.joinById(cleanCode, joinOpts));
       return this._attachRoom(room, joinOpts.mapId);
     } catch (err) {
+      if (isStaticHostError(err) || isColdStartOrNetworkError(err)) {
+        try {
+          this.emit('status', `Joining peer room ${cleanCode}...`);
+          const peerRoom = await joinPeerFallbackRoom(cleanCode, joinOpts);
+          this.emit('status', '');
+          return this._attachRoom(peerRoom, joinOpts.mapId);
+        } catch (peerErr) {
+          this.emit('status', '');
+          this.lastError = peerErr?.message || `Room ${cleanCode} has expired or was not found.`;
+          return null;
+        }
+      }
       const raw = String(err?.message || '');
       if (/not found|404|locked|full|maxClients/i.test(raw)) {
         this.lastError = /locked|full|maxClients/i.test(raw)
@@ -597,6 +709,7 @@ class BladeMultiplayerClient {
   }
 
   async fetchOpenRooms(modeFilter = '') {
+    if (isStaticFrontendWithoutColyseus()) return [];
     const candidates = resolveCandidateEndpoints(this.endpoint);
     for (let i = 0; i < candidates.length; i++) {
       const ep = candidates[i];
@@ -606,6 +719,8 @@ class BladeMultiplayerClient {
           headers: { Accept: 'application/json' },
         });
         if (!res.ok) continue;
+        const ct = String(res.headers.get('content-type') || '').toLowerCase();
+        if (!ct.includes('json')) continue;
         const data = await res.json();
         if (ep !== this.endpoint) {
           this.endpoint = ep;
@@ -643,7 +758,12 @@ class BladeMultiplayerClient {
    * Advances Colyseus v0.18 Predict + Reconciler and emits exactly the fixed-step send budget.
    */
   tickFrame(nowMs, dx, dy, boost = false, dash = false, attack = false, block = false, aimAngle = 0) {
-    if (!this.room || !this.predict || !this.inputHandle) return;
+    if (!this.room) return;
+    if (this.room.isPeerRoom) {
+      this.room.tickLocalInput(dx, dy, Boolean(boost));
+      return;
+    }
+    if (!this.predict || !this.inputHandle) return;
     this._tryBindLocalReconciler();
 
     this._pendingInput.dx = dx;
@@ -673,6 +793,10 @@ class BladeMultiplayerClient {
 
   // Compatibility alias for callers using sendInput(dx, dy, boost)
   sendInput(dx, dy, boost = false, dash = false, attack = false, block = false, aimAngle = 0) {
+    if (this.room?.isPeerRoom) {
+      this.room.tickLocalInput(dx, dy, Boolean(boost));
+      return;
+    }
     this._pendingInput.dx = dx;
     this._pendingInput.dy = dy;
     this._pendingInput.boost = Boolean(boost);
@@ -687,6 +811,9 @@ class BladeMultiplayerClient {
    */
   getPredictedValue(entity, field, fallback = 0) {
     if (!entity) return fallback;
+    if (this.room?.isPeerRoom) {
+      return this.room.getInterpolatedValue(entity, field, fallback);
+    }
     if (this.predict) {
       try {
         const val = this.predict.value(entity, field);
