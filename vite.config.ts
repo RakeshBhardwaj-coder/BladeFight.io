@@ -23,9 +23,29 @@ export default defineConfig(() => {
           const distDir = path.resolve(__dirname, 'dist');
           const srcAssets = path.resolve(__dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
+          const excludedNamePattern = /(cover|promo|^image_[a-f0-9_]+\.png$)/i;
+
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
-            fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+            fs.cpSync(srcAssets, distAssets, {
+              recursive: true,
+              force: true,
+              filter: (src) => !excludedNamePattern.test(path.basename(src)),
+            });
           }
+
+          // Ensure cover images and accidental chat screenshots never ship in dist/
+          const pruneExcluded = (dir: string): void => {
+            if (!fs.existsSync(dir)) return;
+            for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
+              const fullPath = path.join(dir, entry.name);
+              if (entry.isDirectory()) {
+                pruneExcluded(fullPath);
+              } else if (excludedNamePattern.test(entry.name)) {
+                fs.rmSync(fullPath, {force: true});
+              }
+            }
+          };
+          pruneExcluded(distDir);
         },
       },
     ],
