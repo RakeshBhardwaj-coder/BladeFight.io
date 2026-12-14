@@ -7,7 +7,7 @@ primary_region = "sin"
 [env]
   NODE_ENV = "production"
   PORT = "8080"
-  COLYSEUS_ALLOWED_ORIGINS = "https://playbladefight.web.app,https://playbladefight.firebaseapp.com,http://localhost:3000"
+  COLYSEUS_ALLOWED_ORIGINS = "https://rakeshbhardwaj.itch.io,https://html-classic.itch.zone,https://playbladefight.web.app,https://playbladefight.firebaseapp.com,http://localhost:3000"
 
 [http_service]
   internal_port = 8080

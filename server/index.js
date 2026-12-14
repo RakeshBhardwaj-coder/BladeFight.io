@@ -22,6 +22,9 @@ function buildAllowedOriginChecker() {
     .filter(Boolean);
 
   const exactSet = new Set([
+    'https://rakeshbhardwaj.itch.io',
+    'https://html-classic.itch.zone',
+    'https://html.itch.zone',
     'https://playbladefight.web.app',
     'https://playbladefight.firebaseapp.com',
     ...extra,
@@ -32,7 +35,7 @@ function buildAllowedOriginChecker() {
     if (
       exactSet.has(origin) ||
       /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin) ||
-      /^https:\/\/[a-z0-9-]+\.(run\.app|web\.app|firebaseapp\.com|itch\.io|hwcdn\.net)$/i.test(origin)
+      /^https:\/\/[a-z0-9.-]+\.(run\.app|web\.app|firebaseapp\.com|itch\.io|itch\.zone|hwcdn\.net)$/i.test(origin)
     ) {
       return callback(null, true);
     }
@@ -246,7 +249,7 @@ export async function startServer() {
       res.json({
         ok: true,
         service: 'BladeFight Colyseus v0.18 Server',
-        frontend: 'https://playbladefight.web.app',
+        frontend: 'https://rakeshbhardwaj.itch.io/bladefight',
         health: '/health',
         rooms: '/api/rooms',
       });

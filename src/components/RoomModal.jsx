@@ -347,7 +347,7 @@ export default function RoomModal({
                     setCodeInput(e.target.value);
                     if (errorMsg) setErrorMsg('');
                   }}
-                  placeholder="BLADE7 or playbladefight.web.app/?room=..."
+                  placeholder="BLADE7 or rakeshbhardwaj.itch.io/bladefight?room=..."
                   className="cartoon-well w-full h-13 pl-4 pr-24 rounded-2xl focus:border-[#38BDF8] outline-none text-base sm:text-lg font-mono-num font-black text-[#FFD426] placeholder:text-slate-500 placeholder:font-sans placeholder:font-bold placeholder:text-xs tracking-wider text-center"
                 />
                 <button

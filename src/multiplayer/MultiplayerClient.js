@@ -15,13 +15,13 @@ import { createPeerFallbackRoom, joinPeerFallbackRoom } from './PeerRoomFallback
 const ROOM_TYPE = 'blade_room';
 const SESSION_STORAGE_KEY = 'blade_fight_colyseus_session_v1';
 const SERVER_OVERRIDE_STORAGE_KEY = 'blade_fight_colyseus_server_override_v1';
-const DEFAULT_PLAYBLADEFIGHT_COLYSEUS_URL = 'wss://bladefight-server.onrender.com';
+const DEFAULT_LIVE_COLYSEUS_URL = 'wss://bladefight-server.onrender.com';
 
 function isStaticFrontendWithoutColyseus() {
   if (typeof window === 'undefined') return false;
   if (getConfiguredRemoteEndpoint()) return false;
   const host = String(window.location?.hostname || '').toLowerCase();
-  return /\.(web\.app|firebaseapp\.com|itch\.io|hwcdn\.net|github\.io|netlify\.app)$/i.test(host);
+  return /\.(web\.app|firebaseapp\.com|itch\.io|itch\.zone|hwcdn\.net|github\.io|netlify\.app)$/i.test(host);
 }
 
 function normalizeEndpointUrl(raw) {
@@ -72,9 +72,11 @@ function getConfiguredRemoteEndpoint() {
   const overrideUrl = readDynamicServerOverride();
   const envUrl = normalizeEndpointUrl(import.meta.env.VITE_COLYSEUS_URL);
   const host = typeof window !== 'undefined' ? String(window.location?.hostname || '').toLowerCase() : '';
-  const isPlayBladeFightHost =
-    host === 'playbladefight.web.app' || host === 'playbladefight.firebaseapp.com';
-  const raw = overrideUrl || envUrl || (isPlayBladeFightHost ? DEFAULT_PLAYBLADEFIGHT_COLYSEUS_URL : '');
+  const isLiveStaticHost =
+    host === 'playbladefight.web.app' ||
+    host === 'playbladefight.firebaseapp.com' ||
+    /(^|\.)(itch\.io|itch\.zone|hwcdn\.net)$/i.test(host);
+  const raw = overrideUrl || envUrl || (isLiveStaticHost ? DEFAULT_LIVE_COLYSEUS_URL : '');
   if (!raw) return '';
   // Avoid Mixed Content blocks when an https:// page has a non-local ws:// env URL
   if (

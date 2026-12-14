@@ -1,6 +1,6 @@
 import { ARENA_MAPS } from '../data/gameConfig.js';
 
-export const SHARE_BASE_URL = 'https://playbladefight.web.app';
+export const SHARE_BASE_URL = 'https://rakeshbhardwaj.itch.io/bladefight';
 const VALID_MAP_IDS = new Set(ARENA_MAPS.map((m) => m.id));
 
 export function normalizeRoomCode(raw) {
@@ -23,7 +23,7 @@ export function buildShareLink(roomCode, mapId = 'deep_moss') {
   const params = new URLSearchParams();
   params.set('room', code);
   params.set('map', map);
-  return `${SHARE_BASE_URL}/?${params.toString()}`;
+  return `${SHARE_BASE_URL}?${params.toString()}`;
 }
 
 export function parseInviteInput(input) {
@@ -36,8 +36,8 @@ export function parseInviteInput(input) {
       const normalized = /^https?:\/\//i.test(text)
         ? text
         : text.startsWith('?')
-        ? `${SHARE_BASE_URL}/${text}`
-        : `${SHARE_BASE_URL}/?${text}`;
+        ? `${SHARE_BASE_URL}${text}`
+        : `${SHARE_BASE_URL}?${text}`;
       const u = new URL(normalized);
       const room = normalizeRoomCode(
         u.searchParams.get('room') || u.searchParams.get('roomCode') || u.searchParams.get('roomId') || ''
@@ -59,21 +59,42 @@ export function parseInviteInput(input) {
   return null;
 }
 
+function extractInviteFromParams(params) {
+  if (!params) return null;
+  const room = normalizeRoomCode(
+    params.get('room') || params.get('roomCode') || params.get('roomId') || ''
+  );
+  if (room.length < 4) return null;
+  const rawMap = params.get('map') || params.get('mapId') || '';
+  const map = rawMap && VALID_MAP_IDS.has(rawMap) ? rawMap : '';
+  return {
+    roomCode: room,
+    roomId: room,
+    mapId: map || undefined,
+  };
+}
+
 export function parseInviteFromLocation() {
   if (typeof window === 'undefined') return null;
   try {
-    const params = new URLSearchParams(window.location.search);
-    const room = normalizeRoomCode(
-      params.get('room') || params.get('roomCode') || params.get('roomId') || ''
-    );
-    const rawMap = params.get('map') || params.get('mapId') || '';
-    const map = rawMap && VALID_MAP_IDS.has(rawMap) ? rawMap : '';
-    if (!room) return null;
-    return {
-      roomCode: room,
-      roomId: room,
-      mapId: map || undefined,
-    };
+    const fromSearch = extractInviteFromParams(new URLSearchParams(window.location.search));
+    if (fromSearch) return fromSearch;
+
+    // Also support hash query params (#room=BLADE7&map=deep_moss)
+    const rawHash = String(window.location.hash || '').replace(/^#\/?\??/, '');
+    if (rawHash && rawHash.includes('room=')) {
+      const fromHash = extractInviteFromParams(new URLSearchParams(rawHash));
+      if (fromHash) return fromHash;
+    }
+
+    // Inside itch.io HTML5 iframe (html-classic.itch.zone), parent query params may appear on document.referrer
+    if (typeof document !== 'undefined' && document.referrer) {
+      const refUrl = new URL(document.referrer);
+      const fromReferrer = extractInviteFromParams(refUrl.searchParams);
+      if (fromReferrer) return fromReferrer;
+    }
+
+    return null;
   } catch {
     return null;
   }
