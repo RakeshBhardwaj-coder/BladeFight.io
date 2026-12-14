@@ -85,13 +85,35 @@ export async function startServer() {
     });
   }
 
+  // Configure Colyseus v0.18 matchmaker CORS cleanly:
+  // Never emit `Access-Control-Allow-Origin: *` alongside `Access-Control-Allow-Credentials: true`
+  // (browsers immediately reject that combination with `TypeError: Failed to fetch`).
+  matchMaker.controller.standardHttpStatus = true;
+  matchMaker.controller.getCorsHeaders = (headers) => {
+    const origin = headers?.get?.('origin') || '';
+    if (origin && origin !== 'null') {
+      return {
+        'Access-Control-Allow-Origin': origin,
+        'Access-Control-Allow-Credentials': 'true',
+        Vary: 'Origin',
+      };
+    }
+    return {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Credentials': 'false',
+    };
+  };
+
   const httpServer = http.createServer();
   const gameServer = new ColyseusServer({
     transport: new WebSocketTransport({
       server: httpServer,
     }),
     express: async (app) => {
-      app.use(corsMiddleware);
+      app.use((req, res, next) => {
+        if (req.originalUrl.startsWith('/matchmake')) return next();
+        return corsMiddleware(req, res, next);
+      });
       app.use(express.json({ limit: '64kb' }));
       app.use('/api/progression', createProgressionRouter());
 
@@ -166,6 +188,20 @@ export async function startServer() {
   gameServer.define('blade_room', BladeRoom).filterBy(['roomCode']);
 
   await gameServer.listen(PORT, '0.0.0.0');
+
+  // Prepend proxy-header sanitizer BEFORE Colyseus's own prepended request listener:
+  // Multi-hop proxies (Cloud Run / Cloudflare / Nginx) may send comma-separated
+  // `x-forwarded-proto: https, http`, which would otherwise break URL parsing in Colyseus's router.
+  httpServer.prependListener('request', (req) => {
+    const rawProto = req.headers['x-forwarded-proto'];
+    if (typeof rawProto === 'string' && rawProto.includes(',')) {
+      req.headers['x-forwarded-proto'] = rawProto.split(',')[0].trim();
+    }
+    const rawHost = req.headers['x-forwarded-host'];
+    if (typeof rawHost === 'string' && rawHost.includes(',')) {
+      req.headers['x-forwarded-host'] = rawHost.split(',')[0].trim();
+    }
+  });
 
   // Register SPA fallback AFTER Colyseus has mounted `/matchmake/*` routes on the Express app!
   const expressApp = gameServer.transport.getExpressApp();

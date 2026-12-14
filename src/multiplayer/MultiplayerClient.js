@@ -14,25 +14,128 @@ import {
 const ROOM_TYPE = 'blade_room';
 const SESSION_STORAGE_KEY = 'blade_fight_colyseus_session_v1';
 
-function resolveColyseusEndpoint() {
-  const envUrl = String(import.meta.env.VITE_COLYSEUS_URL || '').trim();
-  if (envUrl) return envUrl;
-  if (typeof window !== 'undefined' && window.location?.host) {
+function normalizeEndpointUrl(raw) {
+  const trimmed = String(raw || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed.replace(/^http/i, 'ws');
+  }
+  if (/^wss?:\/\//i.test(trimmed)) {
+    return trimmed;
+  }
+  const secure = typeof window !== 'undefined' && window.location?.protocol === 'https:';
+  return `${secure ? 'wss' : 'ws'}://${trimmed}`;
+}
+
+function getSameOriginWsEndpoint() {
+  if (typeof window !== 'undefined' && window.location?.host && /^https?:$/i.test(window.location.protocol)) {
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     return `${proto}//${window.location.host}`;
   }
-  return 'ws://localhost:3000';
+  return '';
 }
 
-function resolveHttpBase() {
-  const envUrl = String(import.meta.env.VITE_COLYSEUS_URL || '').trim();
+function resolveColyseusEndpoint() {
+  const envUrl = normalizeEndpointUrl(import.meta.env.VITE_COLYSEUS_URL);
   if (envUrl) {
-    return envUrl.replace(/^wss:/i, 'https:').replace(/^ws:/i, 'http:').replace(/\/+$/, '');
+    // Avoid Mixed Content blocks when an https:// page has a non-local ws:// env URL
+    if (
+      typeof window !== 'undefined' &&
+      window.location?.protocol === 'https:' &&
+      /^ws:\/\//i.test(envUrl) &&
+      !/^ws:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(envUrl)
+    ) {
+      return envUrl.replace(/^ws:/i, 'wss:');
+    }
+    return envUrl;
   }
-  if (typeof window !== 'undefined' && window.location?.origin) {
-    return window.location.origin;
+  return getSameOriginWsEndpoint() || 'ws://localhost:3000';
+}
+
+function resolveCandidateEndpoints(primaryEndpoint) {
+  const candidates = [];
+  const add = (url) => {
+    const clean = normalizeEndpointUrl(url);
+    if (clean && !candidates.includes(clean)) candidates.push(clean);
+  };
+
+  add(primaryEndpoint || resolveColyseusEndpoint());
+
+  const sameOrigin = getSameOriginWsEndpoint();
+  if (sameOrigin) add(sameOrigin);
+
+  // Local VS Code convenience: if frontend is opened on another local port (e.g. Vite 5173 or Live Server 5500),
+  // automatically fall back to the local Colyseus server ports.
+  if (typeof window !== 'undefined') {
+    const host = window.location?.hostname || '';
+    const proto = window.location?.protocol || '';
+    if (proto === 'file:' || host === 'localhost' || host === '127.0.0.1') {
+      add('ws://localhost:3000');
+      add('ws://127.0.0.1:3000');
+      add('ws://localhost:2567');
+    }
   }
-  return 'http://localhost:3000';
+
+  return candidates;
+}
+
+function endpointToHttpBase(wsEndpoint) {
+  const clean = normalizeEndpointUrl(wsEndpoint || resolveColyseusEndpoint());
+  return clean.replace(/^wss:/i, 'https:').replace(/^ws:/i, 'http:').replace(/\/+$/, '');
+}
+
+function safeColyseusFetch(input, init = {}) {
+  const urlStr = typeof input === 'string' ? input : input?.url || String(input);
+  let isSameOrigin = false;
+  try {
+    if (typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null') {
+      const target = new URL(urlStr, window.location.href);
+      isSameOrigin = target.origin === window.location.origin;
+    }
+  } catch {
+    isSameOrigin = false;
+  }
+
+  // Strip Colyseus HTTP helper's non-standard `query`/`params` keys and avoid
+  // `credentials: 'include'` on cross-origin / wildcard-CORS responses which causes
+  // Chrome/Edge/Safari to reject with `TypeError: Failed to fetch`.
+  const { query: _q, params: _p, ...rest } = init || {};
+  const cleanInit = {
+    ...rest,
+    credentials: isSameOrigin ? 'same-origin' : 'omit',
+    mode: isSameOrigin ? 'same-origin' : 'cors',
+  };
+
+  return fetch(urlStr, cleanInit);
+}
+
+function createColyseusClient(endpoint) {
+  return new Client(endpoint, { fetchFn: safeColyseusFetch });
+}
+
+function isNetworkFetchError(err) {
+  const msg = String(err?.message || err || '');
+  return /failed to fetch|networkerror|load failed|fetch failed|econnrefused|err_connection|network request failed/i.test(
+    msg
+  );
+}
+
+function formatFriendlyNetworkError(err, fallbackMsg) {
+  const raw = String(err?.message || '').trim();
+  if (!isNetworkFetchError(err)) {
+    return raw || fallbackMsg;
+  }
+  if (typeof window !== 'undefined') {
+    const host = window.location?.hostname || '';
+    const proto = window.location?.protocol || '';
+    if (proto === 'file:' || host === 'localhost' || host === '127.0.0.1') {
+      return 'Cannot reach the multiplayer server. Make sure you started the app with "npm run dev" (port 3000).';
+    }
+    if (!String(import.meta.env.VITE_COLYSEUS_URL || '').trim() && /web\.app$|firebaseapp\.com$/i.test(host)) {
+      return 'Multiplayer server is unreachable. Set VITE_COLYSEUS_URL to your deployed Colyseus server URL.';
+    }
+  }
+  return 'Could not reach the multiplayer server. Check your connection and try again.';
 }
 
 function randomMapId() {
@@ -51,7 +154,7 @@ function generateClientRoomCode(length = 6) {
 class BladeMultiplayerClient {
   constructor() {
     this.endpoint = resolveColyseusEndpoint();
-    this.client = new Client(this.endpoint);
+    this.client = createColyseusClient(this.endpoint);
     this.room = null;
     this.predict = null;
     this.inputHandle = null;
@@ -71,6 +174,30 @@ class BladeMultiplayerClient {
       aimAngle: 0,
     };
     this._detachCallbacks = [];
+  }
+
+  async _withClientFallback(operation) {
+    const candidates = resolveCandidateEndpoints(this.endpoint);
+    let lastErr = null;
+    for (let i = 0; i < candidates.length; i++) {
+      const ep = candidates[i];
+      const candidateClient = ep === this.endpoint ? this.client : createColyseusClient(ep);
+      try {
+        const result = await operation(candidateClient, ep);
+        if (ep !== this.endpoint) {
+          this.endpoint = ep;
+          this.client = candidateClient;
+        }
+        return result;
+      } catch (err) {
+        lastErr = err;
+        // Only retry another endpoint on network-level fetch failures (not room-not-found / full errors)
+        if (!isNetworkFetchError(err)) {
+          throw err;
+        }
+      }
+    }
+    throw lastErr || new Error('Failed to fetch');
   }
 
   on(event, cb) {
@@ -293,16 +420,18 @@ class BladeMultiplayerClient {
         (r) => !r.isPrivate && r.clients < r.maxClients && (!options.mapId || r.mapId === joinOpts.mapId)
       );
       if (preferred) {
-        const room = await this.client.joinById(preferred.roomId, joinOpts);
+        const room = await this._withClientFallback((client) => client.joinById(preferred.roomId, joinOpts));
         return this._attachRoom(room, preferred.mapId || joinOpts.mapId);
       }
-      const room = await this.client.create(ROOM_TYPE, {
-        ...joinOpts,
-        roomCode: generateClientRoomCode(6),
-      });
+      const room = await this._withClientFallback((client) =>
+        client.create(ROOM_TYPE, {
+          ...joinOpts,
+          roomCode: generateClientRoomCode(6),
+        })
+      );
       return this._attachRoom(room, joinOpts.mapId);
     } catch (err) {
-      this.lastError = err?.message || 'Could not connect to multiplayer arena';
+      this.lastError = formatFriendlyNetworkError(err, 'Could not connect to multiplayer arena');
       return null;
     }
   }
@@ -315,10 +444,10 @@ class BladeMultiplayerClient {
       roomCode: options.roomCode || generateClientRoomCode(6),
     });
     try {
-      const room = await this.client.create(ROOM_TYPE, joinOpts);
+      const room = await this._withClientFallback((client) => client.create(ROOM_TYPE, joinOpts));
       return this._attachRoom(room, joinOpts.mapId);
     } catch (err) {
-      this.lastError = err?.message || 'Failed to create public room';
+      this.lastError = formatFriendlyNetworkError(err, 'Failed to create public room');
       return null;
     }
   }
@@ -331,10 +460,10 @@ class BladeMultiplayerClient {
       roomCode: options.roomCode || generateClientRoomCode(6),
     });
     try {
-      const room = await this.client.create(ROOM_TYPE, joinOpts);
+      const room = await this._withClientFallback((client) => client.create(ROOM_TYPE, joinOpts));
       return this._attachRoom(room, joinOpts.mapId);
     } catch (err) {
-      this.lastError = err?.message || 'Failed to create private room';
+      this.lastError = formatFriendlyNetworkError(err, 'Failed to create private room');
       return null;
     }
   }
@@ -352,7 +481,7 @@ class BladeMultiplayerClient {
     await this.leave(false);
     const joinOpts = this._buildJoinOptions({ ...options, roomCode: cleanCode });
     try {
-      const room = await this.client.joinById(cleanCode, joinOpts);
+      const room = await this._withClientFallback((client) => client.joinById(cleanCode, joinOpts));
       return this._attachRoom(room, joinOpts.mapId);
     } catch (err) {
       const raw = String(err?.message || '');
@@ -361,7 +490,7 @@ class BladeMultiplayerClient {
           ? `Room ${cleanCode} is full.`
           : `Room ${cleanCode} has expired or was not found.`;
       } else {
-        this.lastError = raw || `Could not join room ${cleanCode}.`;
+        this.lastError = formatFriendlyNetworkError(err, `Could not join room ${cleanCode}.`);
       }
       return null;
     }
@@ -372,18 +501,27 @@ class BladeMultiplayerClient {
   }
 
   async fetchOpenRooms(modeFilter = '') {
-    try {
-      const res = await fetch(`${resolveHttpBase()}/api/rooms`, {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-      });
-      if (!res.ok) return [];
-      const data = await res.json();
-      const list = Array.isArray(data?.rooms) ? data.rooms : [];
-      return modeFilter ? list.filter((r) => !r.mode || r.mode === modeFilter) : list;
-    } catch {
-      return [];
+    const candidates = resolveCandidateEndpoints(this.endpoint);
+    for (let i = 0; i < candidates.length; i++) {
+      const ep = candidates[i];
+      try {
+        const res = await safeColyseusFetch(`${endpointToHttpBase(ep)}/api/rooms`, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+        });
+        if (!res.ok) continue;
+        const data = await res.json();
+        if (ep !== this.endpoint) {
+          this.endpoint = ep;
+          this.client = createColyseusClient(ep);
+        }
+        const list = Array.isArray(data?.rooms) ? data.rooms : [];
+        return modeFilter ? list.filter((r) => !r.mode || r.mode === modeFilter) : list;
+      } catch {
+        // Try next candidate endpoint
+      }
     }
+    return [];
   }
 
   async tryReconnect() {
@@ -396,7 +534,7 @@ class BladeMultiplayerClient {
         this._clearSessionMeta();
         return null;
       }
-      const room = await this.client.reconnect(saved.reconnectionToken);
+      const room = await this._withClientFallback((client) => client.reconnect(saved.reconnectionToken));
       return this._attachRoom(room, saved.mapId || 'deep_moss');
     } catch {
       this._clearSessionMeta();
