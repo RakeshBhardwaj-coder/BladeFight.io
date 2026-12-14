@@ -1,5 +1,3 @@
-import { crazyGames } from '../crazygames/CrazyGamesSDK.js';
-
 const IDB_NAME = 'blade_fight_audio_db';
 const IDB_STORE = 'tracks';
 const IDB_KEY = 'custom_gaming_music';
@@ -221,7 +219,6 @@ class SoundEngine {
     if (typeof settings.masterVolume === 'number') this.masterVolume = settings.masterVolume;
     if (typeof settings.musicVolume === 'number') this.musicVolume = settings.musicVolume;
     if (typeof settings.sfxVolume === 'number') this.sfxVolume = settings.sfxVolume;
-    this.sdkMuted = Boolean(crazyGames.muteAudio);
 
     if (this.musicMode === 'off' || !this.musicEnabled || this.musicMode === 'custom') {
       if (this.musicTimer) {

@@ -1,6 +1,6 @@
 {
   "name": "BLADE Fight: ENDLESS SURVIVAL",
-  "description": "Top-down fantasy multiplayer endless survival arena with orbiting blades, boss battles, AI bots, custom death messages, and CrazyGames integration.",
+  "description": "Top-down fantasy multiplayer endless survival arena with orbiting blades, boss battles, AI bots, custom death messages, and Colyseus authoritative multiplayer.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

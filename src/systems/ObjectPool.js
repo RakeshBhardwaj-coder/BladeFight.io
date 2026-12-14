@@ -1,9 +1,298 @@
 import Phaser from 'phaser';
 
-// Object pooling for floating damage numbers and spark particles to keep 60fps smooth
+// Comprehensive pre-warmed Object Pools so ZERO mid-game allocations or GC hitches occur during gameplay.
+
+export class SpritePool {
+  constructor(scene, defaultTexture, initialSize = 64, defaultDepth = 20) {
+    this.scene = scene;
+    this.defaultTexture = defaultTexture;
+    this.defaultDepth = defaultDepth;
+    this.free = [];
+
+    for (let i = 0; i < initialSize; i++) {
+      this.free.push(this._createSprite(defaultTexture, defaultDepth));
+    }
+  }
+
+  _createSprite(texture, depth) {
+    const tex = this.scene.textures.exists(texture) ? texture : this.defaultTexture;
+    const img = this.scene.add.image(-99999, -99999, tex);
+    img.setDepth(depth);
+    img.setVisible(false);
+    img.setActive(false);
+    return img;
+  }
+
+  acquire(texture, x = 0, y = 0, depth = this.defaultDepth) {
+    const img = this.free.length > 0 ? this.free.pop() : this._createSprite(texture, depth);
+    const targetTex = texture && this.scene.textures.exists(texture) ? texture : this.defaultTexture;
+    if (img.texture?.key !== targetTex) {
+      img.setTexture(targetTex);
+    }
+    img.setPosition(x, y);
+    img.setDepth(depth);
+    img.setOrigin(0.5, 0.5);
+    img.setRotation(0);
+    img.setScale(1);
+    img.setAlpha(1);
+    img.clearTint();
+    img.setVisible(true);
+    img.setActive(true);
+    return img;
+  }
+
+  release(img) {
+    if (!img || !img.scene) return;
+    if (img.parentContainer) {
+      img.parentContainer.remove(img, false);
+    }
+    img.setActive(false);
+    img.setVisible(false);
+    img.clearTint();
+    img.setAlpha(1);
+    img.setRotation(0);
+    img.setScale(1);
+    img.curAngOffset = undefined;
+    this.free.push(img);
+  }
+}
+
+export class TransientRingPool {
+  constructor(maxSize = 48) {
+    this.items = [];
+    for (let i = 0; i < maxSize; i++) {
+      this.items.push({ active: false, x: 0, y: 0, r: 60, color: 0xffffff, life: 0, maxLife: 0.3 });
+    }
+  }
+
+  spawn(x, y, r, color, life = 0.25) {
+    for (let i = 0; i < this.items.length; i++) {
+      const slot = this.items[i];
+      if (!slot.active) {
+        slot.active = true;
+        slot.x = x;
+        slot.y = y;
+        slot.r = r;
+        slot.color = color;
+        slot.life = life;
+        slot.maxLife = life;
+        return slot;
+      }
+    }
+    return null;
+  }
+
+  hasActive() {
+    for (let i = 0; i < this.items.length; i++) {
+      if (this.items[i].active) return true;
+    }
+    return false;
+  }
+}
+
+export class PlayerViewPool {
+  constructor(scene, initialSize = 14) {
+    this.scene = scene;
+    this.free = [];
+    for (let i = 0; i < initialSize; i++) {
+      this.free.push(this._buildView());
+    }
+  }
+
+  _buildView() {
+    const scene = this.scene;
+    const addBlend = Phaser.BlendModes?.ADD ?? 1;
+    const textRes = typeof scene._getTextResolution === 'function' ? scene._getTextResolution() : 2;
+    const container = scene.add.container(-99999, -99999);
+    container.setDepth(40);
+    container.setVisible(false);
+    container.setActive(false);
+
+    const nitroAura = scene.add.image(0, 0, 'fx_nitro_aura');
+    nitroAura.setBlendMode(addBlend);
+    nitroAura.setVisible(false);
+    nitroAura.setAlpha(0);
+
+    const nitroFlame = scene.add.image(0, 0, 'fx_nitro_flame');
+    nitroFlame.setOrigin(0.5, 0.08);
+    nitroFlame.setBlendMode(addBlend);
+    nitroFlame.setVisible(false);
+    nitroFlame.setAlpha(0);
+
+    const shieldRing = scene.add.image(0, 0, 'fx_shield_ring');
+    shieldRing.setVisible(false);
+    shieldRing.setAlpha(0);
+
+    const speedAura = scene.add.image(0, 0, 'fx_speed_aura');
+    speedAura.setVisible(false);
+    speedAura.setAlpha(0);
+
+    const body = scene.add.image(0, 0, 'char_crimson_knight');
+
+    const nameTxt = scene.add
+      .text(0, -58, 'Warrior', {
+        fontFamily: 'Fredoka, Nunito, sans-serif',
+        fontSize: '16px',
+        fontStyle: 'bold',
+        color: '#F8FAFC',
+        stroke: '#0B101B',
+        strokeThickness: 5,
+        resolution: textRes,
+        shadow: { offsetX: 0, offsetY: 2, color: '#090D16', blur: 3, stroke: true, fill: true },
+      })
+      .setOrigin(0.5);
+
+    const crown = scene.add.image(0, -82, 'boss_crown');
+    crown.setScale(0.92);
+    crown.setVisible(false);
+
+    // Lv.1 badge sits BELOW the player
+    const lvlBadge = scene.add
+      .text(0, 52, 'Lv.1', {
+        fontFamily: 'Fredoka, Nunito, sans-serif',
+        fontSize: '14px',
+        fontStyle: 'bold',
+        color: '#38BDF8',
+        stroke: '#0B101B',
+        strokeThickness: 4.5,
+        resolution: textRes,
+        shadow: { offsetX: 0, offsetY: 1, color: '#090D16', blur: 2, stroke: true, fill: true },
+      })
+      .setOrigin(0.5);
+
+    container.add([nitroAura, nitroFlame, speedAura, shieldRing, body, crown, nameTxt, lvlBadge]);
+
+    return {
+      container,
+      nitroAura,
+      nitroFlame,
+      shieldRing,
+      speedAura,
+      body,
+      crown,
+      nameTxt,
+      lvlBadge,
+      swords: [],
+      trailPoints: [],
+    };
+  }
+
+  acquire(x, y) {
+    const view = this.free.length > 0 ? this.free.pop() : this._buildView();
+    view.container.setPosition(x, y);
+    view.container.setVisible(true);
+    view.container.setActive(true);
+    view.body.clearTint();
+    view.body.setAlpha(1);
+    view.nitroAura.setVisible(false);
+    view.nitroFlame.setVisible(false);
+    view.shieldRing.setVisible(false);
+    view.speedAura.setVisible(false);
+    view.crown.setVisible(false);
+    view.trailPoints.length = 0;
+    return view;
+  }
+
+  release(view, swordPool) {
+    if (!view) return;
+    while (view.swords.length > 0) {
+      const sw = view.swords.pop();
+      if (swordPool) swordPool.release(sw);
+      else sw?.destroy?.();
+    }
+    view.trailPoints.length = 0;
+    view.container.setVisible(false);
+    view.container.setActive(false);
+    view.container.setPosition(-99999, -99999);
+    this.free.push(view);
+  }
+}
+
+export class EnemyViewPool {
+  constructor(scene, initialSize = 20) {
+    this.scene = scene;
+    this.free = [];
+    for (let i = 0; i < initialSize; i++) {
+      this.free.push(this._buildView());
+    }
+  }
+
+  _buildView() {
+    const scene = this.scene;
+    const textRes = typeof scene._getTextResolution === 'function' ? scene._getTextResolution() : 2;
+    const container = scene.add.container(-99999, -99999);
+    container.setDepth(30);
+    container.setVisible(false);
+    container.setActive(false);
+
+    const body = scene.add.image(0, 0, 'char_crimson_knight');
+    const nameTxt = scene.add
+      .text(0, -50, 'Guard', {
+        fontFamily: 'Fredoka, Nunito, sans-serif',
+        fontSize: '14.5px',
+        fontStyle: 'bold',
+        color: '#FCA5A5',
+        stroke: '#0B101B',
+        strokeThickness: 4.5,
+        resolution: textRes,
+      })
+      .setOrigin(0.5);
+
+    const lvlBadge = scene.add
+      .text(0, 42, 'Lv.1', {
+        fontFamily: 'Fredoka, Nunito, sans-serif',
+        fontSize: '14px',
+        fontStyle: 'bold',
+        color: '#4ADE80',
+        stroke: '#0B101B',
+        strokeThickness: 4.5,
+        resolution: textRes,
+      })
+      .setOrigin(0.5);
+
+    const crown = scene.add.image(0, -78, 'boss_crown');
+    crown.setVisible(false);
+
+    container.add([body, nameTxt, lvlBadge, crown]);
+    return {
+      container,
+      body,
+      nameTxt,
+      lvlBadge,
+      crown,
+      swords: [],
+    };
+  }
+
+  acquire(x, y, isBoss = false) {
+    const view = this.free.length > 0 ? this.free.pop() : this._buildView();
+    view.container.setPosition(x, y);
+    view.container.setDepth(isBoss ? 36 : 30);
+    view.container.setVisible(true);
+    view.container.setActive(true);
+    view.body.clearTint();
+    view.body.setAlpha(1);
+    view.crown.setScale(isBoss ? 1.1 : 0.9);
+    view.crown.setVisible(false);
+    return view;
+  }
+
+  release(view, swordPool) {
+    if (!view) return;
+    while (view.swords.length > 0) {
+      const sw = view.swords.pop();
+      if (swordPool) swordPool.release(sw);
+      else sw?.destroy?.();
+    }
+    view.container.setVisible(false);
+    view.container.setActive(false);
+    view.container.setPosition(-99999, -99999);
+    this.free.push(view);
+  }
+}
 
 export class DamageTextPool {
-  constructor(scene, maxSize = 60) {
+  constructor(scene, maxSize = 64) {
     this.scene = scene;
     this.pool = [];
     const textRes = typeof window !== 'undefined' ? Math.min(3, Math.max(2, Math.ceil((window.devicePixelRatio || 1) * 1.5))) : 2;
@@ -26,11 +315,16 @@ export class DamageTextPool {
   }
 
   spawn(x, y, value, kind = 0) {
-    // Camera view culling
     const cam = this.scene.cameras.main;
     if (!cam.worldView.contains(x, y)) return;
 
-    const item = this.pool.find((p) => !p.obj.active);
+    let item = null;
+    for (let i = 0; i < this.pool.length; i++) {
+      if (!this.pool[i].obj.active) {
+        item = this.pool[i];
+        break;
+      }
+    }
     if (!item) return;
 
     const txt = item.obj;
@@ -50,7 +344,8 @@ export class DamageTextPool {
   }
 
   update(dt) {
-    for (const item of this.pool) {
+    for (let i = 0; i < this.pool.length; i++) {
+      const item = this.pool[i];
       if (!item.obj.active) continue;
       item.life -= dt;
       if (item.life <= 0) {
@@ -65,7 +360,7 @@ export class DamageTextPool {
 }
 
 export class ParticlePool {
-  constructor(scene, maxSize = 140) {
+  constructor(scene, maxSize = 160) {
     this.scene = scene;
     this.pool = [];
     for (let i = 0; i < maxSize; i++) {
@@ -83,8 +378,9 @@ export class ParticlePool {
 
     const actual = reducedMode ? Math.max(1, Math.floor(count / 3)) : count;
     let spawned = 0;
-    for (const p of this.pool) {
+    for (let i = 0; i < this.pool.length; i++) {
       if (spawned >= actual) break;
+      const p = this.pool[i];
       if (p.img.active) continue;
       const ang = Math.random() * Math.PI * 2;
       const spd = speed * (0.4 + Math.random() * 0.8);
@@ -103,7 +399,8 @@ export class ParticlePool {
   }
 
   update(dt) {
-    for (const p of this.pool) {
+    for (let i = 0; i < this.pool.length; i++) {
+      const p = this.pool[i];
       if (!p.img.active) continue;
       p.life -= dt;
       if (p.life <= 0) {
@@ -121,7 +418,7 @@ export class ParticlePool {
 }
 
 export class NitroEffectPool {
-  constructor(scene, streakCount = 48, ghostCount = 20) {
+  constructor(scene, streakCount = 64, ghostCount = 28) {
     this.scene = scene;
     this.streaks = [];
     this.ghosts = [];
@@ -151,7 +448,13 @@ export class NitroEffectPool {
     const wv = this.scene.cameras.main.worldView;
     if (x < wv.x - 160 || x > wv.right + 160 || y < wv.y - 160 || y > wv.bottom + 160) return;
 
-    const item = this.streaks.find((s) => !s.img.active);
+    let item = null;
+    for (let i = 0; i < this.streaks.length; i++) {
+      if (!this.streaks[i].img.active) {
+        item = this.streaks[i];
+        break;
+      }
+    }
     if (!item) return;
 
     const life = 0.16 + Math.random() * 0.1;
@@ -175,7 +478,13 @@ export class NitroEffectPool {
     const wv = this.scene.cameras.main.worldView;
     if (x < wv.x - 160 || x > wv.right + 160 || y < wv.y - 160 || y > wv.bottom + 160) return;
 
-    const item = this.ghosts.find((g) => !g.img.active);
+    let item = null;
+    for (let i = 0; i < this.ghosts.length; i++) {
+      if (!this.ghosts[i].img.active) {
+        item = this.ghosts[i];
+        break;
+      }
+    }
     if (!item) return;
 
     if (textureKey && item.img.texture?.key !== textureKey && this.scene.textures.exists(textureKey)) {
@@ -196,7 +505,8 @@ export class NitroEffectPool {
 
   update(dt) {
     const drag = Math.exp(-5.5 * dt);
-    for (const s of this.streaks) {
+    for (let i = 0; i < this.streaks.length; i++) {
+      const s = this.streaks[i];
       if (!s.img.active) continue;
       s.life -= dt;
       if (s.life <= 0) {
@@ -213,7 +523,8 @@ export class NitroEffectPool {
       s.img.setScale(s.baseScaleX * (0.45 + 0.55 * t), s.baseScaleY * (0.55 + 0.45 * t));
     }
 
-    for (const g of this.ghosts) {
+    for (let i = 0; i < this.ghosts.length; i++) {
+      const g = this.ghosts[i];
       if (!g.img.active) continue;
       g.life -= dt;
       if (g.life <= 0) {

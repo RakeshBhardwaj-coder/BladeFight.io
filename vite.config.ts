@@ -34,9 +34,6 @@ export default defineConfig(() => {
         '@': path.resolve(__dirname, '.'),
       },
     },
-    optimizeDeps: {
-      exclude: ['@photonengine/realtime-core'],
-    },
     server: {
       port: 3000,
       host: '0.0.0.0',

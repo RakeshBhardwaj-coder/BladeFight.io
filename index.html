@@ -4,16 +4,194 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <title>BLADE Fight: ENDLESS SURVIVAL</title>
-    <meta name="description" content="Top-down fantasy multiplayer endless survival arena with orbiting blades, boss battles, AI bots, custom death messages, and CrazyGames integration." />
+    <meta name="description" content="Top-down fantasy multiplayer endless survival arena with orbiting blades, boss battles, AI bots, custom death messages, and Colyseus authoritative multiplayer." />
     <meta property="og:title" content="BLADE Fight: ENDLESS SURVIVAL" />
-    <meta property="og:description" content="Top-down fantasy multiplayer endless survival arena with orbiting blades, boss battles, AI bots, custom death messages, and CrazyGames integration." />
+    <meta property="og:description" content="Top-down fantasy multiplayer endless survival arena with orbiting blades, boss battles, AI bots, custom death messages, and Colyseus authoritative multiplayer." />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600;700&family=JetBrains+Mono:wght@600;700;800&family=Nunito:wght@600;700;800;900&display=swap" rel="stylesheet" />
+    <style>
+      #bf-boot-loader {
+        position: fixed;
+        inset: 0;
+        z-index: 99999;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        background: radial-gradient(circle at 50% 35%, #19263d 0%, #0b0f17 72%);
+        color: #f8fafc;
+        font-family: 'Fredoka', 'Nunito', system-ui, -apple-system, sans-serif;
+        transition: opacity 0.35s ease, visibility 0.35s ease;
+        padding: 24px;
+      }
+      #bf-boot-loader.bf-boot-done {
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+      }
+      .bf-boot-card {
+        width: min(420px, 90vw);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 18px;
+      }
+      .bf-boot-emblem {
+        width: 78px;
+        height: 78px;
+        border-radius: 22px;
+        background: linear-gradient(145deg, #f97316, #ef4444 58%, #991b1b);
+        box-shadow: 0 12px 34px rgba(249, 115, 22, 0.35), inset 0 2px 1px rgba(255, 255, 255, 0.35);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border: 3px solid rgba(254, 240, 138, 0.75);
+        animation: bfBootPulse 1.8s ease-in-out infinite;
+      }
+      .bf-boot-title {
+        font-size: clamp(28px, 6vw, 38px);
+        font-weight: 800;
+        letter-spacing: 0.04em;
+        line-height: 1.05;
+        text-align: center;
+        background: linear-gradient(180deg, #fef08a 0%, #fb923c 55%, #ef4444 100%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+        filter: drop-shadow(0 3px 0 rgba(9, 13, 22, 0.9));
+      }
+      .bf-boot-sub {
+        margin-top: -10px;
+        font-size: 12px;
+        font-weight: 800;
+        letter-spacing: 0.24em;
+        color: #94a3b8;
+        text-transform: uppercase;
+      }
+      .bf-boot-track {
+        width: 100%;
+        height: 16px;
+        border-radius: 999px;
+        background: rgba(15, 23, 42, 0.9);
+        border: 2px solid rgba(148, 163, 184, 0.25);
+        overflow: hidden;
+        padding: 2px;
+        box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.65);
+      }
+      .bf-boot-fill {
+        height: 100%;
+        width: 8%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, #f97316 0%, #facc15 52%, #34d399 100%);
+        background-size: 200% 100%;
+        transition: width 0.22s ease-out;
+        box-shadow: 0 0 14px rgba(250, 204, 21, 0.55);
+        animation: bfBootShimmer 1.4s linear infinite;
+      }
+      .bf-boot-meta {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 13px;
+        font-weight: 700;
+        color: #cbd5e1;
+      }
+      .bf-boot-pct {
+        font-family: 'JetBrains Mono', monospace;
+        font-weight: 800;
+        color: #fde047;
+      }
+      @keyframes bfBootPulse {
+        0%, 100% { transform: scale(1) rotate(0deg); }
+        50% { transform: scale(1.05) rotate(2deg); }
+      }
+      @keyframes bfBootShimmer {
+        0% { background-position: 0% 50%; }
+        100% { background-position: 200% 50%; }
+      }
+    </style>
   </head>
   <body class="bg-[#0B0F17] text-slate-100 antialiased select-none overflow-hidden">
+    <div id="bf-boot-loader" role="status" aria-live="polite" aria-label="Loading Blade Fight">
+      <div class="bf-boot-card">
+        <div class="bf-boot-emblem" aria-hidden="true">
+          <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="#fef9c3" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="14.5 17.5 3 6 3 3 6 3 17.5 14.5"></polyline>
+            <line x1="13" y1="19" x2="19" y2="13"></line>
+            <line x1="16" y1="16" x2="20" y2="20"></line>
+            <line x1="19" y1="21" x2="21" y2="19"></line>
+            <polyline points="14.5 6.5 18 3 21 3 21 6 17.5 9.5"></polyline>
+            <line x1="5" y1="14" x2="9" y2="18"></line>
+            <line x1="7" y1="17" x2="4" y2="20"></line>
+            <line x1="3" y1="19" x2="5" y2="21"></line>
+          </svg>
+        </div>
+        <div class="bf-boot-title">BLADE FIGHT</div>
+        <div class="bf-boot-sub">ENDLESS SURVIVAL</div>
+        <div class="bf-boot-track">
+          <div id="bf-boot-fill" class="bf-boot-fill"></div>
+        </div>
+        <div class="bf-boot-meta">
+          <span id="bf-boot-label">Loading game engine...</span>
+          <span id="bf-boot-pct" class="bf-boot-pct">8%</span>
+        </div>
+      </div>
+    </div>
+    <script>
+      (function () {
+        var pct = 8;
+        var finished = false;
+        var fill = document.getElementById('bf-boot-fill');
+        var label = document.getElementById('bf-boot-label');
+        var pctEl = document.getElementById('bf-boot-pct');
+        var root = document.getElementById('bf-boot-loader');
+
+        function apply(nextPct, nextLabel) {
+          if (finished && nextPct < 100) return;
+          pct = Math.max(pct, Math.min(100, Math.round(nextPct)));
+          if (fill) fill.style.width = pct + '%';
+          if (pctEl) pctEl.textContent = pct + '%';
+          if (nextLabel && label) label.textContent = nextLabel;
+        }
+
+        // Smoothly progress while large bundles download on itch.io / web hosts
+        var timer = window.setInterval(function () {
+          if (finished) {
+            window.clearInterval(timer);
+            return;
+          }
+          if (pct < 38) {
+            apply(pct + 4, 'Downloading arena bundle...');
+          } else if (pct < 62) {
+            apply(pct + 2, 'Preparing blades & graphics...');
+          }
+        }, 160);
+
+        window.__bfBootLoader = {
+          setProgress: function (nextPct, nextLabel) {
+            apply(nextPct, nextLabel);
+          },
+          finish: function () {
+            if (finished) return;
+            finished = true;
+            window.clearInterval(timer);
+            apply(100, 'Arena ready!');
+            window.setTimeout(function () {
+              if (root) {
+                root.classList.add('bf-boot-done');
+                window.setTimeout(function () {
+                  if (root && root.parentNode) root.parentNode.removeChild(root);
+                }, 400);
+              }
+            }, 180);
+          }
+        };
+      })();
+    </script>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

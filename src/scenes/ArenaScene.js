@@ -9,7 +9,15 @@ import {
   resolvePlayerColorTheme,
 } from '../data/gameConfig.js';
 import { multiplayerClient } from '../multiplayer/MultiplayerClient.js';
-import { DamageTextPool, NitroEffectPool, ParticlePool } from '../systems/ObjectPool.js';
+import {
+  DamageTextPool,
+  EnemyViewPool,
+  NitroEffectPool,
+  ParticlePool,
+  PlayerViewPool,
+  SpritePool,
+  TransientRingPool,
+} from '../systems/ObjectPool.js';
 import { getBotRandomFaceCanvases, getCachedCustomFaceDataUrl } from '../systems/FaceCustomizer.js';
 import { generateGameTextures } from '../systems/TextureGenerator.js';
 import { DEFAULT_DEATH_MESSAGE } from '../utils/sanitize.js';
@@ -93,6 +101,9 @@ export class ArenaScene extends Phaser.Scene {
   }
 
   create() {
+    if (typeof window !== 'undefined') {
+      window.__bfBootLoader?.setProgress?.(78, 'Generating arena textures...');
+    }
     generateGameTextures(this);
     this._customFaceEnabled =
       (this.bridge?.isCustomFaceEnabled?.() ?? true) && this.textures.exists('char_custom_local');
@@ -134,13 +145,28 @@ export class ArenaScene extends Phaser.Scene {
     this.joyGraphics.setScrollFactor(0);
     this.joyGraphics.setDepth(200);
 
-    // Object pools
-    this.dmgPool = new DamageTextPool(this, 48);
-    this.particlePool = new ParticlePool(this, 110);
-    this.nitroPool = new NitroEffectPool(this, 48, 20);
+    if (typeof window !== 'undefined') {
+      window.__bfBootLoader?.setProgress?.(90, 'Pre-warming object pools...');
+    }
+
+    // Comprehensive pre-warmed Object Pools so ZERO runtime allocations or GC hitches occur in gameplay
+    this.dmgPool = new DamageTextPool(this, 64);
+    this.particlePool = new ParticlePool(this, 160);
+    this.nitroPool = new NitroEffectPool(this, 64, 28);
+    this.orbPool = new SpritePool(this, 'orb_coin', 220, 20);
+    this.projPool = new SpritePool(this, 'proj_throwing', 64, 50);
+    this.swordPool = new SpritePool(this, 'sword_molten_edge', 180, 45);
+    this.scatterSpritePool = new SpritePool(this, 'orb_sword', 48, 68);
+    this.playerViewPool = new PlayerViewPool(this, 14);
+    this.enemyViewPool = new EnemyViewPool(this, 22);
+    this.ringPool = new TransientRingPool(48);
 
     // Clean arena floor without distracting floating sparks
     this.ambientMotes = [];
+
+    if (typeof window !== 'undefined') {
+      window.__bfBootLoader?.finish?.();
+    }
 
     const isDemo = Boolean(this.bridge?.isDemo?.());
 
@@ -590,11 +616,16 @@ export class ArenaScene extends Phaser.Scene {
     const normDx = inLen > 0.02 ? dx / Math.max(1, inLen) : 0;
     const normDy = inLen > 0.02 ? dy / Math.max(1, inLen) : 0;
 
+    const dashPressed = !isDemo && (this._pressedKeys.has('KeyE') || this._pressedKeys.has('KeyF'));
+    const attackPressed = !isDemo && this._pressedKeys.has('KeyJ');
+    const blockPressed = !isDemo && (this._pressedKeys.has('KeyQ') || this._pressedKeys.has('KeyK'));
+    const aimAngle = inLen > 0.02 ? Math.atan2(normDy, normDx) : 0;
+
     if (localSim) {
       if (!isDemo) localSim.setInput(dx, dy, boostPressed);
       localSim.step(dt);
     } else if (multiplayerClient.room) {
-      multiplayerClient.sendInput(dx, dy, boostPressed);
+      multiplayerClient.tickFrame(_time, normDx, normDy, boostPressed, dashPressed, attackPressed, blockPressed, aimAngle);
     }
 
     const state = localSim || multiplayerClient.room?.state;
@@ -842,8 +873,7 @@ export class ArenaScene extends Phaser.Scene {
     const wy = cy + sw.y;
     const target = this._claimScatterTarget(cx, cy, skinKey);
     const texKey = (sw.texture && sw.texture.key) ? sw.texture.key : (target.skinKey || skinKey || 'sword_molten_edge');
-    const lostSprite = this.add.image(wx, wy, texKey);
-    lostSprite.setDepth(68);
+    const lostSprite = this.scatterSpritePool.acquire(texKey, wx, wy, 68);
     lostSprite.setScale(sw.scaleX || 0.22);
     lostSprite.setRotation(sw.rotation);
     lostSprite.setOrigin(0.5, 0.7);
@@ -871,7 +901,7 @@ export class ArenaScene extends Phaser.Scene {
       trailTimer: 0,
     });
 
-    sw.destroy();
+    this.swordPool.release(sw);
   }
 
   _updateScatterAnims(dt) {
@@ -885,8 +915,7 @@ export class ArenaScene extends Phaser.Scene {
         const tgt = this.pendingScatterTargets[j];
         if (now - tgt.born > 50 || this.scatterAnims.length < 32) {
           this.pendingScatterTargets.splice(j, 1);
-          const sprite = this.add.image(tgt.ox, tgt.oy, tgt.skinKey || 'orb_sword');
-          sprite.setDepth(68);
+          const sprite = this.scatterSpritePool.acquire(tgt.skinKey || 'orb_sword', tgt.ox, tgt.oy, 68);
           sprite.setScale(0.52 * orbBoost);
           this.scatterAnims.push({
             sprite,
@@ -933,7 +962,7 @@ export class ArenaScene extends Phaser.Scene {
 
       if (t >= 1) {
         this.particlePool.burst(a.tx, a.ty, 0xfbbf24, 3, 75, reduced);
-        a.sprite.destroy();
+        this.scatterSpritePool.release(a.sprite);
         this.scatterAnims.splice(i, 1);
       }
     }
@@ -955,79 +984,29 @@ export class ArenaScene extends Phaser.Scene {
     state.players?.forEach((p, id) => {
       let view = this.playerViews.get(id);
       if (!view) {
-        const addBlend = Phaser.BlendModes?.ADD ?? 1;
-        const container = this.add.container(p.x || 0, p.y || 0);
-        container.setPosition(p.x || 0, p.y || 0);
-        container.setDepth(40);
-        const nitroAura = this.add.image(0, 0, 'fx_nitro_aura');
-        nitroAura.setBlendMode(addBlend);
-        nitroAura.setVisible(false);
-        nitroAura.setAlpha(0);
-        const nitroFlame = this.add.image(0, 0, 'fx_nitro_flame');
-        nitroFlame.setOrigin(0.5, 0.08);
-        nitroFlame.setBlendMode(addBlend);
-        nitroFlame.setVisible(false);
-        nitroFlame.setAlpha(0);
+        const pooled = this.playerViewPool.acquire(p.x || 0, p.y || 0);
         const isLocalSpawn = id === localId;
         const botFaceIdx = p.isBot && !isLocalSpawn ? Math.floor(Math.random() * 28) : -1;
         const charTexKey = this._resolvePlayerTextureKey(p, id, localId, botFaceIdx);
-        const body = this.add.image(0, 0, charTexKey);
-        body.setScale((p.scale || 1) * 0.5 * faceBoost);
+        if (this.textures.exists(charTexKey)) pooled.body.setTexture(charTexKey);
+        pooled.body.setScale((p.scale || 1) * 0.5 * faceBoost);
         const isKing = Boolean(p.isKing);
         const isFriend = !isLocalSpawn && !p.isBot;
-        const textRes = this._getTextResolution();
         const nameColor = isLocalSpawn ? '#FDE047' : isKing ? '#FBBF24' : isFriend ? '#34D399' : '#F8FAFC';
-        const nameTxt = this.add.text(0, -72, p.name || 'Warrior', {
-          fontFamily: 'Fredoka, Nunito, sans-serif',
-          fontSize: '16px',
-          fontStyle: 'bold',
-          color: nameColor,
-          stroke: '#0B101B',
-          strokeThickness: 5,
-          resolution: textRes,
-          shadow: { offsetX: 0, offsetY: 2, color: '#090D16', blur: 3, stroke: true, fill: true },
-        }).setOrigin(0.5);
-        const crown = this.add.image(0, -94, 'boss_crown');
-        crown.setScale(0.92);
-        crown.setVisible(isKing);
+        pooled.nameTxt.setText(p.name || 'Warrior');
+        pooled.nameTxt.setColor(nameColor);
+        pooled.crown.setVisible(isKing);
         const initialAccountLevel = Math.max(1, Math.floor(Number(p.accountLevel) || 1));
         const badgeColor = isLocalSpawn ? '#FDE047' : isKing ? '#FBBF24' : isFriend ? '#67E8F9' : '#38BDF8';
-        const lvlBadge = this.add.text(0, -53, `Level ${initialAccountLevel}`, {
-          fontFamily: 'Fredoka, Nunito, sans-serif',
-          fontSize: '13.5px',
-          fontStyle: 'bold',
-          color: badgeColor,
-          stroke: '#0B101B',
-          strokeThickness: 4.5,
-          resolution: textRes,
-          shadow: { offsetX: 0, offsetY: 1, color: '#090D16', blur: 2, stroke: true, fill: true },
-        }).setOrigin(0.5);
+        pooled.lvlBadge.setText(`Lv.${initialAccountLevel}`);
+        pooled.lvlBadge.setColor(badgeColor);
 
-        const shieldRing = this.add.image(0, 0, 'fx_shield_ring');
-        shieldRing.setVisible(false);
-        shieldRing.setAlpha(0);
-
-        const speedAura = this.add.image(0, 0, 'fx_speed_aura');
-        speedAura.setVisible(false);
-        speedAura.setAlpha(0);
-
-        container.add([nitroAura, nitroFlame, speedAura, shieldRing, body, crown, nameTxt, lvlBadge]);
-        view = {
-          container,
-          nitroAura,
-          nitroFlame,
-          shieldRing,
-          speedAura,
-          body,
+        view = Object.assign(pooled, {
           charTexKey,
           botFaceIdx,
           wasAlive: Boolean(p.alive),
-          crown,
-          nameTxt,
-          lvlBadge,
-          lvlBaseY: -53,
+          lvlBaseY: 52,
           lvlPhase: Math.random() * TWO_PI,
-          swords: [],
           orbitAngle: p.orbitAngle || 0,
           stamp,
           lastLevel: initialAccountLevel,
@@ -1035,10 +1014,13 @@ export class ArenaScene extends Phaser.Scene {
           lastBadgeColor: badgeColor,
           lastSkinKey: '',
           lastScale: p.scale || 1,
+          lastBodyScale: -1,
+          lastLabelMult: -1,
+          lastZoomTextScale: -1,
           lastIsKing: isKing,
           lastIsBot: Boolean(p.isBot),
           lastName: p.name || 'Warrior',
-          lastSwordRange: p.swordRange || 46,
+          lastSwordRange: -1,
           lastVfxThemeId: '',
           lastServerX: p.x,
           lastServerY: p.y,
@@ -1047,14 +1029,15 @@ export class ArenaScene extends Phaser.Scene {
           patchAge: 0,
           nitroBlend: 0,
           wasNitro: false,
+          wasPotion: false,
           hitFlashTimer: 0,
+          hadHitFlash: false,
           lastMoveDirX: 0,
           lastMoveDirY: -1,
           ghostTimer: 0,
           streakTimer: 0,
           trailTimer: 0,
-          trailPoints: [],
-        };
+        });
         this.playerViews.set(id, view);
       }
 
@@ -1075,7 +1058,9 @@ export class ArenaScene extends Phaser.Scene {
       }
 
       const isLocal = id === localId;
-      const inView = isLocal || id === this.spectateTargetId || (p.x >= vLeft && p.x <= vRight && p.y >= vTop && p.y <= vBottom);
+      const renderX = isLocalSim ? p.x : multiplayerClient.getPredictedValue(p, 'x', p.x);
+      const renderY = isLocalSim ? p.y : multiplayerClient.getPredictedValue(p, 'y', p.y);
+      const inView = isLocal || id === this.spectateTargetId || (renderX >= vLeft && renderX <= vRight && renderY >= vTop && renderY <= vBottom);
 
       if (!inView) {
         if (view.container.visible) view.container.setVisible(false);
@@ -1087,19 +1072,19 @@ export class ArenaScene extends Phaser.Scene {
         view.shieldRing?.setVisible(false);
         view.speedAura?.setVisible(false);
         view.trailPoints.length = 0;
-        view.container.x = p.x;
-        view.container.y = p.y;
-        view.lastServerX = p.x;
-        view.lastServerY = p.y;
+        view.container.x = renderX;
+        view.container.y = renderY;
+        view.lastServerX = renderX;
+        view.lastServerY = renderY;
         return;
       }
 
       if (!view.container.visible) {
         view.container.setVisible(true);
-        view.container.x = p.x;
-        view.container.y = p.y;
-        view.lastServerX = p.x;
-        view.lastServerY = p.y;
+        view.container.x = renderX;
+        view.container.y = renderY;
+        view.lastServerX = renderX;
+        view.lastServerY = renderY;
         view.predVx = p.vx || 0;
         view.predVy = p.vy || 0;
         view.patchAge = 0;
@@ -1109,84 +1094,14 @@ export class ArenaScene extends Phaser.Scene {
         view.predVx = p.vx || 0;
         view.predVy = p.vy || 0;
       } else {
-        const serverJump = Math.hypot(p.x - (view.lastServerX ?? p.x), p.y - (view.lastServerY ?? p.y));
-        if (p.x !== view.lastServerX || p.y !== view.lastServerY) {
-          view.lastServerX = p.x;
-          view.lastServerY = p.y;
-          view.patchAge = 0;
-        } else {
-          view.patchAge = Math.min(0.055, (view.patchAge || 0) + dt);
-        }
-        const serverSpd = Math.hypot(p.vx || 0, p.vy || 0);
-        const extX = p.x + (p.vx || 0) * view.patchAge;
-        const extY = p.y + (p.vy || 0) * view.patchAge;
-
-        if (isLocal) {
-          const hasMoveInput = normDx !== 0 || normDy !== 0;
-          if (serverJump > 180) {
-            view.container.x = p.x;
-            view.container.y = p.y;
-            view.predVx = hasMoveInput ? (p.vx || 0) : 0;
-            view.predVy = hasMoveInput ? (p.vy || 0) : 0;
-          } else {
-            const charCfg = CHARACTERS.find((c) => c.id === p.characterId) || CHARACTERS[0];
-            const extraBlades = Math.max(0, (p.swordCount || 2) - 2);
-            const sizeSlowMult = Math.max(0.65, 1 / (1 + extraBlades * 0.02 + Math.max(0, (p.scale || 1) - 1) * 0.16));
-            const baseSpd = Math.min(p.moveSpeed || charCfg.bonuses.speed, 520);
-            const potionMult = (p.speedBoostTimer || 0) > 0 ? 1.6 : 1;
-            const localNitroActive = Boolean(hasMoveInput && (p.boosting || (boostPressed && (p.nitro ?? 100) > 4)));
-            const nitroMult = localNitroActive ? 1.55 : 1.0;
-            const predSpeed = baseSpd * sizeSlowMult * potionMult * nitroMult;
-
-            if (hasMoveInput) {
-              const targetVx = normDx * predSpeed;
-              const targetVy = normDy * predSpeed;
-              const curSpd = Math.hypot(view.predVx || 0, view.predVy || 0);
-              const accelRate = !localNitroActive && curSpd > predSpeed * 1.05 ? 34 : 26;
-              const accel = 1 - Math.exp(-accelRate * dt);
-              view.predVx = (view.predVx || 0) + (targetVx - (view.predVx || 0)) * accel;
-              view.predVy = (view.predVy || 0) + (targetVy - (view.predVy || 0)) * accel;
-
-              let nx = view.container.x + view.predVx * dt;
-              let ny = view.container.y + view.predVy * dt;
-              const dSq = nx * nx + ny * ny;
-              const maxR = ARENA_RADIUS - 28;
-              if (dSq > maxR * maxR) {
-                const r = maxR / Math.sqrt(dSq);
-                nx *= r;
-                ny *= r;
-              }
-              view.container.x = nx;
-              view.container.y = ny;
-
-              const err = Math.hypot(extX - view.container.x, extY - view.container.y);
-              const driftThreshold = Math.max(26, predSpeed * 0.085);
-              if (err > 280) {
-                view.container.x = extX;
-                view.container.y = extY;
-              } else if (err > driftThreshold) {
-                const moveDriftLerp = 1 - Math.exp(-4.0 * dt);
-                view.container.x = Phaser.Math.Linear(view.container.x, extX, moveDriftLerp);
-                view.container.y = Phaser.Math.Linear(view.container.y, extY, moveDriftLerp);
-              }
-            } else {
-              // Crisp stop on release: zero velocity immediately so Nitro never coasts forward
-              view.predVx = 0;
-              view.predVy = 0;
-              const err = Math.hypot(p.x - view.container.x, p.y - view.container.y);
-              if (err > 180) {
-                view.container.x = p.x;
-                view.container.y = p.y;
-              } else if (serverSpd <= 20 && err > 5) {
-                view.container.x = Phaser.Math.Linear(view.container.x, p.x, idleSettleLerp);
-                view.container.y = Phaser.Math.Linear(view.container.y, p.y, idleSettleLerp);
-              }
-            }
-          }
-        } else {
-          view.container.x = Phaser.Math.Linear(view.container.x, extX, remoteLerp);
-          view.container.y = Phaser.Math.Linear(view.container.y, extY, remoteLerp);
-        }
+        // Colyseus v0.18 Predict handles BOTH local rollback reconciliation (smoothMs: 50)
+        // AND remote entity interpolation (mode: "lerp", delay: 80) directly!
+        view.container.x = renderX;
+        view.container.y = renderY;
+        view.lastServerX = renderX;
+        view.lastServerY = renderY;
+        view.predVx = p.vx || 0;
+        view.predVy = p.vy || 0;
       }
 
       const pScale = p.scale || 1;
@@ -1207,14 +1122,16 @@ export class ArenaScene extends Phaser.Scene {
         view.lastLabelMult = labelMult;
         view.lastZoomTextScale = zoomTextScale;
         view.lastSwordRange = sRange;
-        const topClear = Math.max(52 * labelMult, sRange * 0.78 + 20 * faceBoost);
-        const levelY = -topClear - (zoomTextScale - 1) * 12;
-        const nameY = levelY - 19 * zoomTextScale;
+        // Player Name ABOVE player, Crown above Name, Lv.1 BELOW player
+        const topClear = Math.max(54 * labelMult, sRange * 0.78 + 20 * faceBoost);
+        const bottomClear = Math.max(52 * labelMult, sRange * 0.76 + 18 * faceBoost);
+        const nameY = -topClear - (zoomTextScale - 1) * 12;
         const crownY = nameY - 22 * zoomTextScale;
+        const levelY = bottomClear + (zoomTextScale - 1) * 12;
         view.lvlBaseY = levelY;
-        view.lvlBadge.setY(levelY);
         view.nameTxt.setY(nameY);
         view.crown?.setY(crownY);
+        view.lvlBadge.setY(levelY);
         view.nameTxt.setScale(zoomTextScale);
         view.lvlBadge.setScale(zoomTextScale);
       }
@@ -1276,7 +1193,7 @@ export class ArenaScene extends Phaser.Scene {
       const displayLevel = Math.max(1, Math.floor(Number(p.accountLevel) || 1));
       if (view.lastLevel !== displayLevel) {
         view.lastLevel = displayLevel;
-        view.lvlBadge.setText(`Level ${displayLevel}`);
+        view.lvlBadge.setText(`Lv.${displayLevel}`);
       }
       const nextBadgeColor = isLocal ? '#FDE047' : isKing ? '#FBBF24' : isFriend ? '#67E8F9' : '#38BDF8';
       if (view.lastBadgeColor !== nextBadgeColor) {
@@ -1477,9 +1394,8 @@ export class ArenaScene extends Phaser.Scene {
       const stepAng = sCount > 0 ? TWO_PI / sCount : 0;
 
       while (view.swords.length < sCount) {
-        const s = this.add.image(0, 0, skinKey);
+        const s = this.swordPool.acquire(skinKey, 0, 0, 45);
         s.setOrigin(0.5, 0.74);
-        s.setDepth(45);
         const initIdx = view.swords.length;
         s.curAngOffset = stepAng > 0 ? initIdx * stepAng : 0;
         view.container.add(s);
@@ -1523,7 +1439,7 @@ export class ArenaScene extends Phaser.Scene {
 
     for (const [id, view] of this.playerViews.entries()) {
       if (view.stamp !== stamp) {
-        view.container.destroy();
+        this.playerViewPool.release(view, this.swordPool);
         this.playerViews.delete(id);
       }
     }
@@ -1543,55 +1459,31 @@ export class ArenaScene extends Phaser.Scene {
 
       let view = this.enemyViews.get(id);
       if (!view) {
-        const container = this.add.container(e.x, e.y);
-        container.setDepth(e.isBoss ? 36 : 30);
+        const pooled = this.enemyViewPool.acquire(e.x, e.y, Boolean(e.isBoss));
         const botFaceIdx = Math.floor(Math.random() * 28);
         const tex = this._resolveEnemyTextureKey(e, botFaceIdx);
-        const body = this.add.image(0, 0, tex);
-        body.setScale((e.scale || 1) * 0.5 * faceBoost);
+        if (this.textures.exists(tex)) pooled.body.setTexture(tex);
+        pooled.body.setScale((e.scale || 1) * 0.5 * faceBoost);
 
         const eSwords = Math.max(0, e.swordCount ?? 1);
         const badgeColor = eSwords < localSwordCount ? '#4ADE80' : eSwords === localSwordCount ? '#FBBF24' : '#FB7185';
         const isKing = Boolean(e.isKing);
         const enemyName = e.name || 'Guard';
-        const eTextRes = this._getTextResolution();
-        const nameTxt = this.add.text(0, e.isBoss ? -62 : -50, enemyName, {
-          fontFamily: 'Fredoka, Nunito, sans-serif',
-          fontSize: e.isBoss ? '17px' : '14.5px',
-          fontStyle: 'bold',
-          color: isKing || e.isBoss ? '#FBBF24' : '#FCA5A5',
-          stroke: '#0B101B',
-          strokeThickness: 4.5,
-          resolution: eTextRes,
-        }).setOrigin(0.5);
-
+        pooled.nameTxt.setText(enemyName);
+        pooled.nameTxt.setColor(isKing || e.isBoss ? '#FBBF24' : '#FCA5A5');
+        pooled.nameTxt.setFontSize(e.isBoss ? '17px' : '14.5px');
         const baseLvlY = e.isBoss ? 54 : 42;
-        const lvlBadge = this.add.text(0, baseLvlY, `Lv.${Math.max(1, eSwords)}`, {
-          fontFamily: 'Fredoka, Nunito, sans-serif',
-          fontSize: e.isBoss ? '16px' : '14px',
-          fontStyle: 'bold',
-          color: badgeColor,
-          stroke: '#0B101B',
-          strokeThickness: 4.5,
-          resolution: eTextRes,
-        }).setOrigin(0.5);
+        pooled.lvlBadge.setY(baseLvlY);
+        pooled.lvlBadge.setText(`Lv.${Math.max(1, eSwords)}`);
+        pooled.lvlBadge.setColor(badgeColor);
+        pooled.lvlBadge.setFontSize(e.isBoss ? '16px' : '14px');
+        pooled.crown.setVisible(isKing);
 
-        const crown = this.add.image(0, -78, 'boss_crown');
-        crown.setScale(e.isBoss ? 1.1 : 0.9);
-        crown.setVisible(isKing);
-
-        container.add([body, nameTxt, lvlBadge, crown]);
-        view = {
-          container,
-          body,
+        view = Object.assign(pooled, {
           charTexKey: tex,
           botFaceIdx,
-          nameTxt,
-          lvlBadge,
           lvlBaseY: baseLvlY,
           lvlPhase: Math.random() * TWO_PI,
-          crown,
-          swords: [],
           orbitAngle: e.orbitAngle || 0,
           stamp,
           lastName: enemyName,
@@ -1601,54 +1493,42 @@ export class ArenaScene extends Phaser.Scene {
           lastBurning: false,
           lastSkinKey: '',
           lastScale: e.scale || 1,
+          lastBodyScale: -1,
+          lastLabelMult: -1,
+          lastZoomTextScale: -1,
           hitFlashTimer: 0,
+          hadHitFlash: false,
           lastServerX: e.x,
           lastServerY: e.y,
           vxEst: 0,
           vyEst: 0,
           patchAge: 0,
-        };
+        });
         this.enemyViews.set(id, view);
       }
 
       view.stamp = stamp;
 
-      const inView = id === this.spectateTargetId || (e.x >= vLeft && e.x <= vRight && e.y >= vTop && e.y <= vBottom);
+      const enemyX = isLocalSim ? e.x : multiplayerClient.getPredictedValue(e, 'x', e.x);
+      const enemyY = isLocalSim ? e.y : multiplayerClient.getPredictedValue(e, 'y', e.y);
+
+      const inView = id === this.spectateTargetId || (enemyX >= vLeft && enemyX <= vRight && enemyY >= vTop && enemyY <= vBottom);
       if (!inView) {
         if (view.container.visible) view.container.setVisible(false);
-        view.container.x = e.x;
-        view.container.y = e.y;
-        view.lastServerX = e.x;
-        view.lastServerY = e.y;
+        view.container.x = enemyX;
+        view.container.y = enemyY;
+        view.lastServerX = enemyX;
+        view.lastServerY = enemyY;
         return;
       }
 
       if (!view.container.visible) {
         view.container.setVisible(true);
-        view.container.x = e.x;
-        view.container.y = e.y;
-        view.lastServerX = e.x;
-        view.lastServerY = e.y;
-        view.patchAge = 0;
-      } else if (isLocalSim) {
-        view.container.x = e.x;
-        view.container.y = e.y;
-      } else {
-        if (e.x !== view.lastServerX || e.y !== view.lastServerY) {
-          const span = Math.max(0.02, Math.min(0.12, (view.patchAge || 0) + dt));
-          view.vxEst = (e.x - view.lastServerX) / span;
-          view.vyEst = (e.y - view.lastServerY) / span;
-          view.lastServerX = e.x;
-          view.lastServerY = e.y;
-          view.patchAge = 0;
-        } else {
-          view.patchAge = Math.min(0.055, (view.patchAge || 0) + dt);
-        }
-        const extX = e.x + view.vxEst * view.patchAge;
-        const extY = e.y + view.vyEst * view.patchAge;
-        view.container.x = Phaser.Math.Linear(view.container.x, extX, lerp);
-        view.container.y = Phaser.Math.Linear(view.container.y, extY, lerp);
       }
+      view.container.x = enemyX;
+      view.container.y = enemyY;
+      view.lastServerX = enemyX;
+      view.lastServerY = enemyY;
 
       const eScale = e.scale || 1;
       const eBodyScale = eScale * faceBoost;
@@ -1738,9 +1618,8 @@ export class ArenaScene extends Phaser.Scene {
       const stepAng = eSwords > 0 ? TWO_PI / eSwords : 0;
 
       while (view.swords.length < eSwords) {
-        const sw = this.add.image(0, 0, skinKey);
+        const sw = this.swordPool.acquire(skinKey, 0, 0, 32);
         sw.setOrigin(0.5, 0.74);
-        sw.setDepth(32);
         const initIdx = view.swords.length;
         sw.curAngOffset = stepAng > 0 ? initIdx * stepAng : 0;
         view.container.add(sw);
@@ -1780,7 +1659,7 @@ export class ArenaScene extends Phaser.Scene {
 
     for (const [id, view] of this.enemyViews.entries()) {
       if (view.stamp !== stamp) {
-        view.container.destroy();
+        this.enemyViewPool.release(view, this.swordPool);
         this.enemyViews.delete(id);
       }
     }
@@ -1808,9 +1687,9 @@ export class ArenaScene extends Phaser.Scene {
             : o.kind === 'coin_large'
             ? 'orb_coin_large'
             : 'orb_coin';
-        const img = this.add.image(o.x, o.y, tex);
         const isPowerup = o.kind === 'shield' || o.kind === 'speed_potion';
-        img.setDepth(isPowerup ? 26 : o.kind === 'sword' ? 24 : 20);
+        const depth = isPowerup ? 26 : o.kind === 'sword' ? 24 : 20;
+        const img = this.orbPool.acquire(tex, o.x, o.y, depth);
         img.setScale(isPowerup ? 0.54 * orbBoost : o.kind === 'sword' ? 0.56 * swordBoost : 0.453 * orbBoost);
         item = { img, stamp, kind: o.kind };
         this.orbViews.set(id, item);
@@ -1851,7 +1730,7 @@ export class ArenaScene extends Phaser.Scene {
 
     for (const [id, item] of this.orbViews.entries()) {
       if (item.stamp !== stamp) {
-        item.img.destroy();
+        this.orbPool.release(item.img);
         this.orbViews.delete(id);
       }
     }
@@ -1862,8 +1741,7 @@ export class ArenaScene extends Phaser.Scene {
       let item = this.projViews.get(id);
       if (!item) {
         const tex = this.textures.exists(`proj_${p.kind}`) ? `proj_${p.kind}` : 'proj_throwing';
-        const img = this.add.image(p.x, p.y, tex);
-        img.setDepth(50);
+        const img = this.projPool.acquire(tex, p.x, p.y, 50);
         item = { img, stamp };
         this.projViews.set(id, item);
       }
@@ -1879,7 +1757,7 @@ export class ArenaScene extends Phaser.Scene {
 
     for (const [id, item] of this.projViews.entries()) {
       if (item.stamp !== stamp) {
-        item.img.destroy();
+        this.projPool.release(item.img);
         this.projViews.delete(id);
       }
     }

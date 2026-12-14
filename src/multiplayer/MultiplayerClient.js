@@ -1,1104 +1,535 @@
-import { isRealtimeError } from '@photonengine/realtime-core';
-import { createClientWithModule, loadNativeModule } from '@photonengine/realtime-core/integration';
-import wasmUrl from '@photonengine/realtime-core/realtimecore.wasm?url';
-import { LocalSimulation } from '../systems/LocalSimulation.js';
-import { DEFAULT_DEATH_MESSAGE, sanitizeRoomLookup } from '../utils/sanitize.js';
+import { Client, Predict } from '@colyseus/sdk';
+import { Callbacks } from '@colyseus/schema';
+import { SHARED_ARENA_RADIUS, applyBladeMovement } from '../../shared/bladePhysics.ts';
+import { PlayerInput, RECONCILER_PLAYER_FIELDS } from '../../shared/bladeSchema.ts';
+import { ARENA_MAPS, MAX_ROOM_PARTICIPANTS } from '../data/gameConfig.js';
+import {
+  buildShareLink,
+  clearBrowserRoomUrl,
+  normalizeMapId,
+  normalizeRoomCode,
+  syncBrowserRoomUrl,
+} from './shareLinks.js';
 
-const DEFAULT_PHOTON_APP_ID = '812b92c6-0164-4b4f-bf9c-e6021ed8c239';
-export const PHOTON_APP_ID = (import.meta.env?.VITE_PHOTON_APP_ID || DEFAULT_PHOTON_APP_ID).trim();
-export const PHOTON_DASHBOARD_URL = 'https://dashboard.photonengine.com';
+const ROOM_TYPE = 'blade_room';
+const SESSION_STORAGE_KEY = 'blade_fight_colyseus_session_v1';
 
-const ROOM_CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-
-// Photon Custom Event Codes
-const EV_JOIN_INFO = 1;
-const EV_INPUT = 2;
-const EV_RESPAWN = 3;
-const EV_DEATH_MSG = 4;
-const EV_ACCOUNT_LEVEL = 5;
-
-const EV_STATE = 10;
-const EV_FX = 11;
-const EV_LEVEL_UP = 12;
-const EV_PLAYER_KILLED = 13;
-const EV_MATCH_ENDED = 14;
-
-const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder();
-
-function encodeJsonBytes(obj) {
-  return textEncoder.encode(JSON.stringify(obj));
+function resolveColyseusEndpoint() {
+  const envUrl = String(import.meta.env.VITE_COLYSEUS_URL || '').trim();
+  if (envUrl) return envUrl;
+  if (typeof window !== 'undefined' && window.location?.host) {
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${proto}//${window.location.host}`;
+  }
+  return 'ws://localhost:3000';
 }
 
-function decodeJsonBytes(data) {
-  if (data instanceof Uint8Array) {
-    return JSON.parse(textDecoder.decode(data));
+function resolveHttpBase() {
+  const envUrl = String(import.meta.env.VITE_COLYSEUS_URL || '').trim();
+  if (envUrl) {
+    return envUrl.replace(/^wss:/i, 'https:').replace(/^ws:/i, 'http:').replace(/\/+$/, '');
   }
-  if (typeof data === 'string') {
-    return JSON.parse(data);
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return window.location.origin;
   }
-  return data;
+  return 'http://localhost:3000';
 }
 
-function generateRoomCode(length = 6) {
-  let code = '';
+function randomMapId() {
+  return ARENA_MAPS[Math.floor(Math.random() * ARENA_MAPS.length)]?.id || 'deep_moss';
+}
+
+function generateClientRoomCode(length = 6) {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let out = '';
   for (let i = 0; i < length; i++) {
-    code += ROOM_CODE_CHARS[Math.floor(Math.random() * ROOM_CODE_CHARS.length)];
+    out += alphabet[Math.floor(Math.random() * alphabet.length)];
   }
-  return code;
+  return out;
 }
 
-function playerIdFromNumber(num) {
-  return `p_${num}`;
-}
-
-function playerNumberFromId(id) {
-  const m = String(id || '').match(/^p_(\d+)$/);
-  return m ? Number(m[1]) : 0;
-}
-
-function createEmptyStateMirror() {
-  return {
-    roomCode: '',
-    mode: 'battle_arena',
-    mapId: 'deep_moss',
-    phase: 'playing',
-    matchTime: 0,
-    wave: 1,
-    maxPlayers: 10,
-    isPrivate: false,
-    hostId: '',
-    bossAlert: '',
-    safeRadius: 2400,
-    players: new Map(),
-    enemies: new Map(),
-    orbs: new Map(),
-    projectiles: new Map(),
-  };
-}
-
-function syncArrayIntoMap(targetMap, list) {
-  if (!Array.isArray(list)) return;
-  const seen = new Set();
-  for (let i = 0; i < list.length; i++) {
-    const item = list[i];
-    if (!item || !item.id) continue;
-    seen.add(item.id);
-    const existing = targetMap.get(item.id);
-    if (existing) {
-      existing.x = item.x ?? existing.x;
-      existing.y = item.y ?? existing.y;
-      existing.vx = item.vx ?? existing.vx;
-      existing.vy = item.vy ?? existing.vy;
-      Object.assign(existing, item);
-    } else {
-      targetMap.set(item.id, { ...item });
-    }
-  }
-  targetMap.forEach((_, key) => {
-    if (!seen.has(key)) {
-      targetMap.delete(key);
-    }
-  });
-}
-
-class MultiplayerClient {
+class BladeMultiplayerClient {
   constructor() {
-    this.client = null;
+    this.endpoint = resolveColyseusEndpoint();
+    this.client = new Client(this.endpoint);
+    this.room = null;
+    this.predict = null;
+    this.inputHandle = null;
+    this.reconciler = null;
     this.listeners = new Map();
-    this.lastInputSentAt = 0;
-    this._lastSentDx = 0;
-    this._lastSentDy = 0;
-    this._lastSentBoost = false;
+    this.lastError = '';
+    this.lastRoomInfo = null;
+    this._reconcilerBoundSession = '';
+    this._mapPhysicsCfg = { arenaRadius: SHARED_ARENA_RADIUS };
+    this._pendingInput = {
+      dx: 0,
+      dy: 0,
+      boost: false,
+      dash: false,
+      attack: false,
+      block: false,
+      aimAngle: 0,
+    };
+    this._detachCallbacks = [];
+  }
+
+  on(event, cb) {
+    if (!this.listeners.has(event)) this.listeners.set(event, new Set());
+    this.listeners.get(event).add(cb);
+    return () => this.listeners.get(event)?.delete(cb);
+  }
+
+  emit(event, payload) {
+    this.listeners.get(event)?.forEach((cb) => {
+      try {
+        cb(payload);
+      } catch {
+        // Keep game loop resilient
+      }
+    });
+  }
+
+  _saveSessionMeta(room) {
+    try {
+      if (typeof window === 'undefined' || !window.sessionStorage) return;
+      const payload = {
+        roomCode: room.state?.roomCode || room.roomId,
+        mapId: room.state?.mapId || 'deep_moss',
+        reconnectionToken: room.reconnectionToken || '',
+        ts: Date.now(),
+      };
+      window.sessionStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore storage failures
+    }
+  }
+
+  _clearSessionMeta() {
+    try {
+      if (typeof window !== 'undefined' && window.sessionStorage) {
+        window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      }
+    } catch {
+      // Ignore
+    }
+  }
+
+  _cleanupActivePrediction() {
+    for (const fn of this._detachCallbacks) {
+      try {
+        fn?.();
+      } catch {
+        // Ignore
+      }
+    }
+    this._detachCallbacks = [];
+    if (this.reconciler) {
+      try {
+        this.reconciler.dispose?.();
+      } catch {
+        // Ignore
+      }
+      this.reconciler = null;
+    }
+    if (this.predict) {
+      try {
+        this.predict.dispose?.();
+      } catch {
+        // Ignore
+      }
+      this.predict = null;
+    }
+    this.inputHandle = null;
+    this._reconcilerBoundSession = '';
+  }
+
+  _tryBindLocalReconciler() {
+    if (!this.room || !this.predict || !this.inputHandle) return;
+    if (this.reconciler && this._reconcilerBoundSession === this.room.sessionId) return;
+    const localPlayer = this.room.state?.players?.get?.(this.room.sessionId);
+    if (!localPlayer) return;
+
+    this._reconcilerBoundSession = this.room.sessionId;
+    this.reconciler = this.predict.reconciler(localPlayer, {
+      input: this.inputHandle,
+      fields: RECONCILER_PLAYER_FIELDS,
+      step: (ctx, state, cmd) => {
+        applyBladeMovement(state, cmd, this._mapPhysicsCfg, ctx.dt);
+      },
+      smoothMs: 50,
+    });
+  }
+
+  _attachRoom(room, fallbackMapId = 'deep_moss') {
+    this._cleanupActivePrediction();
+    this.room = room;
     this.lastError = '';
 
-    this._connectPromise = null;
-    this._clientWired = false;
-    this._hostSim = null;
-    this._hostInterval = null;
-    this._lastTickAt = 0;
-    this._lastStateBroadcastAt = 0;
-    this._orbSyncCounter = 0;
-    this._forceOrbSync = false;
+    // Colyseus v0.18 Prediction + Entity Interpolation (80ms buffer) + Local Rollback Reconciler (50ms smooth)
+    const predict = Predict.get(room, { mode: 'lerp', delay: 80 });
+    this.predict = predict;
+    this.inputHandle = room.input({ type: PlayerInput, mode: 'reliable' });
 
-    this._guestState = createEmptyStateMirror();
-    this._joinOptions = null;
-    this._lastRoomCode = '';
-    this._roomView = null;
-    this._cloudBackoffUntil = 0;
-  }
-
-  get room() {
-    if (!this.client?.isInRoom || !this.client.room?.isActive) {
-      return null;
-    }
-    const photonRoom = this.client.room;
-    const localNum = this.client.localPlayer?.number || 0;
-    const activeState = photonRoom.isMasterClient && this._hostSim ? this._hostSim : this._guestState;
-    if (!this._roomView) {
-      this._roomView = {};
-    }
-    this._roomView.roomId = photonRoom.name;
-    this._roomView.sessionId = playerIdFromNumber(localNum);
-    this._roomView.state = activeState;
-    this._roomView.isMasterClient = Boolean(photonRoom.isMasterClient);
-    return this._roomView;
-  }
-
-  on(event, handler) {
-    if (!this.listeners.has(event)) this.listeners.set(event, new Set());
-    this.listeners.get(event).add(handler);
-    return () => this.listeners.get(event)?.delete(handler);
-  }
-
-  _emit(event, payload) {
-    this.listeners.get(event)?.forEach((fn) => {
-      try {
-        fn(payload);
-      } catch {}
+    const detachPlayers = predict.attachAll('players', {
+      mode: 'lerp',
+      delay: 80,
+      fields: ['x', 'y', 'orbitAngle', 'yaw'],
+      snap: 320,
     });
-  }
+    const detachEnemies = predict.attachAll('enemies', {
+      mode: 'lerp',
+      delay: 80,
+      fields: ['x', 'y', 'orbitAngle'],
+      snap: 320,
+    });
+    this._detachCallbacks.push(detachPlayers, detachEnemies);
 
-  _formatPhotonError(err, fallback = 'Connection error') {
-    if (isRealtimeError(err)) {
-      switch (err.code) {
-        case 'roomNotFound':
-          return 'Room not found or already closed.';
-        case 'roomFull':
-          return 'Room is full.';
-        case 'roomClosed':
-          return 'Room is closed.';
-        case 'noMatchFound':
-          return 'No open rooms found.';
-        case 'invalidAuthentication':
-          return 'Invalid Photon App ID.';
-        case 'maxCcuReached':
-          return 'Photon server CCU limit reached.';
-        case 'connectionFailed':
-        case 'disconnected':
-          return 'Could not connect to Photon Cloud.';
-        default:
-          return err.message || fallback;
-      }
-    }
-    return err?.message || fallback;
-  }
-
-  async _ensureClient() {
-    if (this.client && !this.client.isDisposed) {
-      return this.client;
-    }
-    if (!PHOTON_APP_ID) {
-      throw new Error('Missing Photon App ID');
-    }
-    this._clientWired = false;
-    const mod = await loadNativeModule({ url: wasmUrl });
+    // Watch players collection so the moment local player arrives, bind the Reconciler
     try {
-      mod.setLogSink((level, message) => {
-        const text = String(message || '');
-        const isTransportConnectNotice =
-          text.includes('Connection error') ||
-          text.includes('Connect') ||
-          text.includes('NameServer') ||
-          text.includes('Master');
-        if (level >= 16 && !isTransportConnectNotice) {
-          console.error(`[RealtimeCore] ${text}`);
-        } else if (level >= 8) {
-          console.warn(`[RealtimeCore] ${text}`);
+      const callbacks = Callbacks.get(room);
+      const unsubAdd = callbacks.onAdd('players', (_player, key) => {
+        if (key === room.sessionId) {
+          this._tryBindLocalReconciler();
         }
       });
-    } catch {}
-    this.client = createClientWithModule(mod, {
-      appId: PHOTON_APP_ID,
-      appVersion: '1.0',
-      protocol: 'wss',
-      useAlternativePorts: true,
-      disconnectTimeoutMs: 6000,
-      autoPump: { intervalMs: 16 },
-    });
-    this._wireClientEvents(this.client);
-    return this.client;
-  }
-
-  _wireClientEvents(client) {
-    if (this._clientWired) return;
-    this._clientWired = true;
-
-    client.on('error', (err) => {
-      this.lastError = this._formatPhotonError(err, 'Could not connect to Photon Cloud.');
-    });
-
-    client.on('playerJoined', ({ player }) => {
-      if (!client.isInRoom || !client.room?.isMasterClient || !this._hostSim) return;
-      const pid = playerIdFromNumber(player.number);
-      if (pid === this._hostSim.localId) return;
-      this._forceOrbSync = true;
-      const props = player.customProperties || {};
-      const joinedName =
-        (typeof props.username === 'string' && props.username.trim()) ||
-        (typeof player.name === 'string' && player.name.trim()) ||
-        'Warrior';
-      this._hostSim.addNetworkPlayer(
-        pid,
-        {
-          username: joinedName,
-          characterId: props.characterId || 'crimson_knight',
-          colorTheme: props.colorTheme || '',
-          skinId: props.skinId || 'molten_edge',
-          deathMessage: props.deathMessage || DEFAULT_DEATH_MESSAGE,
-          publicKillAnnounce: Boolean(props.publicKillAnnounce),
-          accountLevel: Math.max(1, Math.floor(Number(props.accountLevel) || 1)),
-        },
-        false
-      );
-      this._broadcastStateNow(true);
-    });
-
-    client.on('playerPropertiesChanged', ({ player, changedProperties }) => {
-      if (!client.isInRoom || !client.room?.isMasterClient || !this._hostSim || !player) return;
-      const pid = playerIdFromNumber(player.number);
-      if (pid === this._hostSim.localId) return;
-      const props = { ...(player.customProperties || {}), ...(changedProperties || {}) };
-      const propName =
-        (typeof props.username === 'string' && props.username.trim()) ||
-        (typeof player.name === 'string' && player.name.trim()) ||
-        '';
-      if (
-        propName ||
-        props.characterId ||
-        props.skinId ||
-        props.deathMessage !== undefined ||
-        props.publicKillAnnounce !== undefined ||
-        props.accountLevel !== undefined
-      ) {
-        this._hostSim.addNetworkPlayer(
-          pid,
-          {
-            username: propName || undefined,
-            characterId: props.characterId,
-            colorTheme: props.colorTheme,
-            skinId: props.skinId,
-            deathMessage: props.deathMessage,
-            publicKillAnnounce: props.publicKillAnnounce,
-            accountLevel: props.accountLevel,
-          },
-          false
-        );
-        this._broadcastStateNow(false);
-      }
-    });
-
-    client.on('playerLeft', ({ playerNumber }) => {
-      if (!client.isInRoom || !client.room?.isMasterClient || !this._hostSim) return;
-      const pid = playerIdFromNumber(playerNumber);
-      if (pid !== this._hostSim.localId) {
-        this._hostSim.removeNetworkPlayer(pid);
-      }
-    });
-
-    client.on('masterClientChanged', ({ newMasterNumber }) => {
-      if (!client.isInRoom || !client.room) return;
-      const localNum = client.localPlayer?.number || 0;
-      if (newMasterNumber === localNum && !this._hostSim) {
-        // Promote this client cleanly to authoritative Master Client
-        const localPid = playerIdFromNumber(localNum);
-        this._hostSim = LocalSimulation.importNetState(this._guestState, localPid, this._createHostCallbacks());
-        // Ensure every active Photon player exists in the promoted simulation
-        for (const pl of client.room.players) {
-          if (pl.isInactive) continue;
-          const pid = playerIdFromNumber(pl.number);
-          const props = pl.customProperties || {};
-          if (!this._hostSim.players.has(pid)) {
-            this._hostSim.addNetworkPlayer(
-              pid,
-              {
-                username: props.username || pl.name || 'Warrior',
-                characterId: props.characterId || 'crimson_knight',
-                colorTheme: props.colorTheme || '',
-                skinId: props.skinId || 'molten_edge',
-                deathMessage: props.deathMessage || DEFAULT_DEATH_MESSAGE,
-                publicKillAnnounce: Boolean(props.publicKillAnnounce),
-                accountLevel: Math.max(1, Math.floor(Number(props.accountLevel) || 1)),
-              },
-              pl.number === localNum
-            );
-          } else {
-            if (props.deathMessage) {
-              this._hostSim.updatePlayerDeathMessage(pid, props.deathMessage, props.publicKillAnnounce);
-            }
-            if (props.accountLevel !== undefined) {
-              this._hostSim.updatePlayerAccountLevel(pid, props.accountLevel);
-            }
-          }
-        }
-        this._hostSim.updateRoomMeta({ hostId: localPid });
-        this._startHostLoop();
-        this._broadcastStateNow(true);
-      }
-    });
-
-    client.on('disconnected', () => {
-      const wasInMatch = Boolean(this._hostSim || this._guestState.players.size > 0);
-      this._stopHostLoop();
-      this._hostSim = null;
-      this._guestState = createEmptyStateMirror();
-      if (wasInMatch) {
-        this._emit('leave', 1006);
-      }
-    });
-
-    client.onEvent(
-      EV_JOIN_INFO,
-      ({ senderNumber, data }) => {
-        if (!client.isInRoom || !client.room?.isMasterClient || !this._hostSim) return;
-        try {
-          const info = decodeJsonBytes(data);
-          const pid = playerIdFromNumber(senderNumber);
-          this._forceOrbSync = true;
-          this._hostSim.addNetworkPlayer(pid, info || {}, false);
-          this._broadcastStateNow(true);
-        } catch {}
-      },
-      { asBytes: true }
-    );
-
-    client.onEvent(EV_INPUT, ({ senderNumber, data }) => {
-      if (!client.isInRoom || !client.room?.isMasterClient || !this._hostSim) return;
-      const pid = playerIdFromNumber(senderNumber);
-      if (data && typeof data === 'object') {
-        this._hostSim.setPlayerInput(pid, Number(data.dx) || 0, Number(data.dy) || 0, Boolean(data.boost));
-      }
-    });
-
-    client.onEvent(EV_RESPAWN, ({ senderNumber }) => {
-      if (!client.isInRoom || !client.room?.isMasterClient || !this._hostSim) return;
-      const pid = playerIdFromNumber(senderNumber);
-      this._hostSim.respawnPlayer(pid);
-    });
-
-    client.onEvent(
-      EV_DEATH_MSG,
-      ({ senderNumber, data }) => {
-        if (!client.isInRoom || !client.room?.isMasterClient || !this._hostSim) return;
-        try {
-          const msgInfo = decodeJsonBytes(data);
-          const pid = playerIdFromNumber(senderNumber);
-          this._hostSim.updatePlayerDeathMessage(pid, msgInfo?.deathMessage, msgInfo?.publicKillAnnounce);
-        } catch {}
-      },
-      { asBytes: true }
-    );
-
-    client.onEvent(
-      EV_ACCOUNT_LEVEL,
-      ({ senderNumber, data }) => {
-        if (!client.isInRoom || !client.room?.isMasterClient || !this._hostSim) return;
-        try {
-          const lvlInfo = decodeJsonBytes(data);
-          const pid = playerIdFromNumber(senderNumber);
-          if (lvlInfo?.accountLevel !== undefined) {
-            this._hostSim.updatePlayerAccountLevel(pid, lvlInfo.accountLevel);
-            this._broadcastStateNow(false);
-          }
-        } catch {}
-      },
-      { asBytes: true }
-    );
-
-    client.onEvent(
-      EV_STATE,
-      ({ data }) => {
-        if (!client.isInRoom || client.room?.isMasterClient) return;
-        try {
-          const snap = decodeJsonBytes(data);
-          if (!snap) return;
-          const st = this._guestState;
-          st.roomCode = snap.roomCode || client.room?.name || '';
-          st.mode = snap.mode || 'battle_arena';
-          st.mapId = snap.mapId || 'deep_moss';
-          st.phase = snap.phase || 'playing';
-          st.matchTime = Number(snap.matchTime) || 0;
-          st.wave = Number(snap.wave) || 1;
-          st.maxPlayers = Number(snap.maxPlayers) || 10;
-          st.isPrivate = Boolean(snap.isPrivate);
-          st.hostId = snap.hostId || '';
-          st.bossAlert = snap.bossAlert || '';
-          st.safeRadius = Number(snap.safeRadius) || 2400;
-
-          syncArrayIntoMap(st.players, snap.players);
-          syncArrayIntoMap(st.enemies, snap.enemies);
-          syncArrayIntoMap(st.projectiles, snap.projectiles);
-          if (Array.isArray(snap.orbs)) {
-            syncArrayIntoMap(st.orbs, snap.orbs);
-          }
-
-          this._emit('state', st);
-        } catch {}
-      },
-      { asBytes: true }
-    );
-
-    client.onEvent(
-      EV_FX,
-      ({ data }) => {
-        if (!client.isInRoom || client.room?.isMasterClient) return;
-        try {
-          const batch = decodeJsonBytes(data);
-          if (Array.isArray(batch)) {
-            this._emit('fx', batch);
-          }
-        } catch {}
-      },
-      { asBytes: true }
-    );
-
-    client.onEvent(
-      EV_LEVEL_UP,
-      ({ data }) => {
-        try {
-          const payload = decodeJsonBytes(data);
-          this._emit('level_up', payload);
-        } catch {}
-      },
-      { asBytes: true }
-    );
-
-    client.onEvent(
-      EV_PLAYER_KILLED,
-      ({ data }) => {
-        try {
-          const payload = decodeJsonBytes(data);
-          this._emit('player_killed', payload);
-        } catch {}
-      },
-      { asBytes: true }
-    );
-
-    client.onEvent(
-      EV_MATCH_ENDED,
-      ({ data }) => {
-        try {
-          const payload = decodeJsonBytes(data);
-          this._emit('match_ended', payload);
-        } catch {}
-      },
-      { asBytes: true }
-    );
-  }
-
-  async _ensureConnected(username = 'Warrior') {
-    if (Date.now() < this._cloudBackoffUntil) {
-      throw new Error('Cloud matchmaking temporarily offline.');
-    }
-    const client = await this._ensureClient();
-    const cleanName = typeof username === 'string' && username.trim() ? username.trim() : '';
-    if (client.isConnected) {
-      if (cleanName) {
-        try {
-          client.setPlayerName(cleanName);
-        } catch {}
-      }
-      return client;
-    }
-
-    if (this._connectPromise) {
-      await this._connectPromise;
-      if (cleanName && client.isConnected) {
-        try {
-          client.setPlayerName(cleanName);
-        } catch {}
-      }
-      return client;
-    }
-
-    this._connectPromise = (async () => {
-      try {
-        if (client.state === 'connecting') {
-          await new Promise((resolve) => setTimeout(resolve, 180));
-        }
-        if (!client.isConnected) {
-          await client.connect({ username: cleanName || 'Warrior' });
-        }
-        this._cloudBackoffUntil = 0;
-        return client;
-      } catch (err) {
-        this._cloudBackoffUntil = Date.now() + 20000;
-        try {
-          if (this.client && !this.client.isDisposed) {
-            this.client.dispose();
-          }
-        } catch {}
-        this.client = null;
-        this._clientWired = false;
-        throw err;
-      } finally {
-        this._connectPromise = null;
-      }
-    })();
-
-    const connected = await this._connectPromise;
-    if (cleanName && connected.isConnected) {
-      try {
-        connected.setPlayerName(cleanName);
-      } catch {}
-    }
-    return connected;
-  }
-
-  async _getJoinablePublicRooms(client, preferredMapId = '') {
-    if (!client.isInLobby) {
-      const waitList = client.once('roomListUpdated', { timeoutMs: 450 }).catch(() => null);
-      await client.joinLobby();
-      await waitList;
-    }
-    const open = (client.cachedRoomList || []).filter(
-      (r) =>
-        r.isOpen &&
-        r.isVisible &&
-        !r.customProperties?.isPrivate &&
-        r.playerCount < (r.maxPlayers || 10)
-    );
-    open.sort((a, b) => {
-      const aMap = preferredMapId && a.customProperties?.mapId === preferredMapId ? 1 : 0;
-      const bMap = preferredMapId && b.customProperties?.mapId === preferredMapId ? 1 : 0;
-      if (bMap !== aMap) return bMap - aMap;
-      return (b.playerCount || 0) - (a.playerCount || 0);
-    });
-    return open;
-  }
-
-  async fetchOpenRooms() {
-    if (this.client?.isInRoom) return [];
-    try {
-      const client = await this._ensureConnected();
-      if (client.isInRoom) return [];
-      const open = await this._getJoinablePublicRooms(client);
-      return open.map((r) => ({
-        roomId: r.name,
-        roomCode: r.customProperties?.roomCode || r.name,
-        clients: r.playerCount,
-        maxClients: r.maxPlayers || 10,
-        mode: r.customProperties?.mode || 'battle_arena',
-        mapId: r.customProperties?.mapId || 'deep_moss',
-        phase: r.customProperties?.phase || 'playing',
-      }));
+      if (typeof unsubAdd === 'function') this._detachCallbacks.push(unsubAdd);
     } catch {
-      return [];
+      // Fallback: _tryBindLocalReconciler is also checked in tickPrediction()
     }
+    this._tryBindLocalReconciler();
+
+    room.onMessage('fx', (batch) => {
+      if (Array.isArray(batch)) this.emit('fx', batch);
+    });
+    room.onMessage('died', (payload) => {
+      this.emit('died', payload);
+    });
+    room.onMessage('match_end', (payload) => {
+      this.emit('match_end', payload);
+    });
+    room.onMessage('room_error', (payload) => {
+      this.lastError = payload?.message || 'Room error';
+      this.emit('room_error', payload);
+    });
+
+    room.onStateChange.once((state) => {
+      const roomCode = normalizeRoomCode(state?.roomCode || room.roomId);
+      const mapId = normalizeMapId(state?.mapId || fallbackMapId);
+      this.lastRoomInfo = {
+        roomId: room.roomId,
+        roomCode,
+        mapId,
+        isPrivate: Boolean(state?.isPrivate),
+        shareUrl: buildShareLink(roomCode, mapId),
+      };
+      syncBrowserRoomUrl(roomCode, mapId);
+      this._saveSessionMeta(room);
+    });
+
+    room.onLeave((code) => {
+      if (this.room === room) {
+        this._cleanupActivePrediction();
+        this.room = null;
+        this.emit('left', { code });
+      }
+    });
+
+    const initialCode = normalizeRoomCode(room.state?.roomCode || room.roomId);
+    const initialMap = normalizeMapId(room.state?.mapId || fallbackMapId);
+    this.lastRoomInfo = {
+      roomId: room.roomId,
+      roomCode: initialCode,
+      mapId: initialMap,
+      isPrivate: Boolean(room.state?.isPrivate),
+      shareUrl: buildShareLink(initialCode, initialMap),
+    };
+    syncBrowserRoomUrl(initialCode, initialMap);
+    this._saveSessionMeta(room);
+
+    return room;
   }
 
-  _createHostCallbacks() {
+  _buildJoinOptions(options = {}) {
+    const mapId = options.mapId ? normalizeMapId(options.mapId) : randomMapId();
     return {
-      onFx: (batch) => {
-        if (!Array.isArray(batch) || batch.length === 0) return;
-        this._emit('fx', batch);
-        if (this.client?.isInRoom && this.client.room?.playerCount > 1) {
-          const isReliableFx = batch.some(
-            (f) => f.t === 'player_death' || f.t === 'kill_confirm' || f.t === 'kill_feed' || f.t === 'boss_die' || f.t === 'boss_spawn'
-          );
-          try {
-            this.client.sendEvent(EV_FX, encodeJsonBytes(batch), { reliable: isReliableFx, receivers: 'others' });
-          } catch {}
-        }
-      },
-      onAnyLevelUp: (playerId, payload) => {
-        if (this._hostSim && playerId === this._hostSim.localId) {
-          this._emit('level_up', payload);
-          return;
-        }
-        const num = playerNumberFromId(playerId);
-        if (num > 0 && this.client?.isInRoom) {
-          try {
-            this.client.sendEvent(EV_LEVEL_UP, encodeJsonBytes(payload), { reliable: true, targetPlayers: [num] });
-          } catch {}
-        }
-      },
-      onAnyKilled: (playerId, payload) => {
-        if (this._hostSim && playerId === this._hostSim.localId) {
-          this._emit('player_killed', payload);
-          return;
-        }
-        const num = playerNumberFromId(playerId);
-        if (num > 0 && this.client?.isInRoom) {
-          try {
-            this.client.sendEvent(EV_PLAYER_KILLED, encodeJsonBytes(payload), { reliable: true, targetPlayers: [num] });
-          } catch {}
-        }
-      },
-      onAnyMatchEnded: (baseSummary) => {
-        if (!this._hostSim) return;
-        this._hostSim.players.forEach((p, id) => {
-          if (p.isBot) return;
-          const payload = {
-            ...baseSummary,
-            isVictory: Boolean(baseSummary.winnerId === id),
-            score: p.score || 0,
-            kills: p.kills || 0,
-            bossKills: p.bossKills || 0,
-            pvpKills: p.pvpKills || 0,
-            coins: p.coins || 0,
-          };
-          if (id === this._hostSim.localId) {
-            this._emit('match_ended', payload);
-          } else {
-            const num = playerNumberFromId(id);
-            if (num > 0 && this.client?.isInRoom) {
-              try {
-                this.client.sendEvent(EV_MATCH_ENDED, encodeJsonBytes(payload), { reliable: true, targetPlayers: [num] });
-              } catch {}
-            }
-          }
-        });
-        this._broadcastStateNow(true);
-      },
+      username: options.username || 'Warrior',
+      characterId: options.characterId || 'crimson_knight',
+      colorTheme: options.colorTheme || '',
+      skinId: options.skinId || 'molten_edge',
+      accountLevel: Math.max(1, Math.floor(Number(options.accountLevel) || 1)),
+      shopUpgrades: options.shopUpgrades || {},
+      deathMessage: options.deathMessage || '',
+      publicKillAnnounce: Boolean(options.publicKillAnnounce),
+      mode: options.mode || 'battle_arena',
+      mapId,
+      map: mapId,
+      isPrivate: Boolean(options.isPrivate),
+      maxPlayers: Math.max(2, Math.min(MAX_ROOM_PARTICIPANTS, Number(options.maxPlayers) || MAX_ROOM_PARTICIPANTS)),
+      roomCode: options.roomCode ? normalizeRoomCode(options.roomCode) : undefined,
     };
   }
 
-  _startHostLoop() {
-    this._stopHostLoop();
-    this._lastTickAt = performance.now();
-    this._lastStateBroadcastAt = 0;
-    this._hostInterval = setInterval(() => {
-      if (!this._hostSim || !this.client?.isInRoom || !this.client.room?.isMasterClient) return;
-      const now = performance.now();
-      const dt = Math.min(0.05, Math.max(0.005, (now - this._lastTickAt) / 1000));
-      this._lastTickAt = now;
-      this._hostSim.step(dt);
-      if (now - this._lastStateBroadcastAt >= 48) {
-        this._lastStateBroadcastAt = now;
-        this._broadcastStateNow(false);
-      }
-    }, 33);
-  }
-
-  _stopHostLoop() {
-    if (this._hostInterval) {
-      clearInterval(this._hostInterval);
-      this._hostInterval = null;
-    }
-  }
-
-  _broadcastStateNow(forceOrbs = false) {
-    if (!this._hostSim || !this.client?.isInRoom || !this.client.room?.isMasterClient) return;
-    this._emit('state', this._hostSim);
-    if (this.client.room.playerCount <= 1) return;
-
-    this._orbSyncCounter += 1;
-    const includeOrbs = Boolean(forceOrbs || this._forceOrbSync || this._orbSyncCounter % 4 === 0);
-    this._forceOrbSync = false;
-    try {
-      const snap = this._hostSim.exportNetState({ includeOrbs });
-      this.client.sendEvent(EV_STATE, encodeJsonBytes(snap), { reliable: false, receivers: 'others' });
-    } catch {}
-  }
-
-  _setupEnteredRoom(photonRoom, options = {}, { forceRoomCode } = {}) {
-    this._stopHostLoop();
-    this._hostSim = null;
-    this._guestState = createEmptyStateMirror();
-    this._lastSentDx = 0;
-    this._lastSentDy = 0;
-    this._lastSentBoost = false;
-    this._joinOptions = options;
-    this._lastRoomCode = forceRoomCode || photonRoom.customProperties?.roomCode || photonRoom.name;
-
-    const localNum = this.client.localPlayer?.number || 1;
-    const localPid = playerIdFromNumber(localNum);
-    const props = photonRoom.customProperties || {};
-    const roomCode = forceRoomCode || props.roomCode || photonRoom.name;
-    const mapId = props.mapId || options.mapId || 'deep_moss';
-    const mode = props.mode || options.mode || 'battle_arena';
-    const maxPlayers = photonRoom.maxPlayers || Number(options.maxPlayers) || 10;
-    const isPrivate = Boolean(props.isPrivate ?? options.isPrivate);
-
-    const localUsername = (typeof options.username === 'string' && options.username.trim()) || 'Warrior';
-    try {
-      this.client.setPlayerName(localUsername);
-    } catch {}
-    const localAccountLevel = Math.max(1, Math.min(200, Math.floor(Number(options.accountLevel) || 1)));
-    try {
-      this.client.setPlayerProperties({
-        username: localUsername,
-        characterId: options.characterId || 'crimson_knight',
-        colorTheme: options.colorTheme || '',
-        skinId: options.skinId || 'molten_edge',
-        deathMessage: options.deathMessage || DEFAULT_DEATH_MESSAGE,
-        publicKillAnnounce: Boolean(options.publicKillAnnounce),
-        accountLevel: localAccountLevel,
-      });
-    } catch {}
-
-    if (photonRoom.isMasterClient) {
-      this._hostSim = new LocalSimulation({
-        mode,
-        mapId,
-        username: localUsername,
-        characterId: options.characterId || 'crimson_knight',
-        colorTheme: options.colorTheme || '',
-        skinId: options.skinId || 'molten_edge',
-        shopUpgrades: options.shopUpgrades || {},
-        deathMessage: options.deathMessage || DEFAULT_DEATH_MESSAGE,
-        publicKillAnnounce: Boolean(options.publicKillAnnounce),
-        accountLevel: localAccountLevel,
-        localId: localPid,
-        isNetworkHost: true,
-        roomCode,
-        maxPlayers,
-        isPrivate,
-        hostId: localPid,
-        ...this._createHostCallbacks(),
-      });
-
-      // Add any existing players already inside the room if applicable
-      for (const pl of photonRoom.players) {
-        if (pl.number !== localNum && !pl.isInactive) {
-          const plProps = pl.customProperties || {};
-          this._hostSim.addNetworkPlayer(
-            playerIdFromNumber(pl.number),
-            {
-              username: plProps.username || pl.name || 'Warrior',
-              characterId: plProps.characterId || 'crimson_knight',
-              colorTheme: plProps.colorTheme || '',
-              skinId: plProps.skinId || 'molten_edge',
-              deathMessage: plProps.deathMessage || DEFAULT_DEATH_MESSAGE,
-              publicKillAnnounce: Boolean(plProps.publicKillAnnounce),
-              accountLevel: Math.max(1, Math.floor(Number(plProps.accountLevel) || 1)),
-            },
-            false
-          );
-        }
-      }
-
-      this._startHostLoop();
-      this._broadcastStateNow(true);
-    } else {
-      this._guestState.roomCode = roomCode;
-      this._guestState.mapId = mapId;
-      this._guestState.mode = mode;
-      this._guestState.maxPlayers = maxPlayers;
-      this._guestState.isPrivate = isPrivate;
-
-      const sendJoinInfo = () => {
-        if (!this.client?.isInRoom || this.client.room?.isMasterClient) return;
-        try {
-          this.client.sendEvent(
-            EV_JOIN_INFO,
-            encodeJsonBytes({
-              username: localUsername,
-              characterId: options.characterId || 'crimson_knight',
-              colorTheme: options.colorTheme || '',
-              skinId: options.skinId || 'molten_edge',
-              shopUpgrades: options.shopUpgrades || {},
-              deathMessage: options.deathMessage || DEFAULT_DEATH_MESSAGE,
-              publicKillAnnounce: Boolean(options.publicKillAnnounce),
-              accountLevel: localAccountLevel,
-            }),
-            { reliable: true, receivers: 'masterClient' }
-          );
-        } catch {}
-      };
-      sendJoinInfo();
-      setTimeout(sendJoinInfo, 280);
-      this._emit('state', this._guestState);
-    }
-
-    return this.room;
-  }
-
-  async _createPhotonRoom(options = {}, { isPrivate = false } = {}) {
-    this.lastError = '';
-    try {
-      const client = await this._ensureConnected(options.username);
-      if (client.isInRoom) {
-        await client.leaveRoom(false);
-      }
-      const maxPlayers = isPrivate ? Math.min(10, Math.max(5, Number(options.maxPlayers) || 10)) : 10;
-      const mode = options.mode || 'battle_arena';
-      const mapId = options.mapId || 'deep_moss';
-
-      for (let attempt = 0; attempt < 3; attempt++) {
-        const roomCode = generateRoomCode(6);
-        try {
-          const photonRoom = await client.createRoom(roomCode, {
-            isVisible: !isPrivate,
-            isOpen: true,
-            maxPlayers,
-            emptyRoomTtlMs: 0,
-            playerTtlMs: 0,
-            publishUserId: false,
-            customProperties: {
-              roomCode,
-              mode,
-              mapId,
-              phase: 'playing',
-              isPrivate: Boolean(isPrivate),
-            },
-            lobbyProperties: ['roomCode', 'mode', 'mapId', 'phase', 'isPrivate'],
-          });
-          return this._setupEnteredRoom(photonRoom, { ...options, isPrivate, maxPlayers }, { forceRoomCode: roomCode });
-        } catch (err) {
-          if (isRealtimeError(err) && err.code === 'roomAlreadyExists' && attempt < 2) {
-            continue;
-          }
-          throw err;
-        }
-      }
-      return null;
-    } catch (err) {
-      this.lastError = this._formatPhotonError(err, 'Could not create Photon room.');
-      return null;
-    }
+  async playOnline(options = {}) {
+    return this.quickPlay(options);
   }
 
   async quickPlay(options = {}) {
-    this.lastError = '';
+    await this.leave(false);
+    const joinOpts = this._buildJoinOptions({ ...options, isPrivate: false });
     try {
-      const client = await this._ensureConnected(options.username);
-      if (client.isInRoom) {
-        await client.leaveRoom(false);
+      const openRooms = await this.fetchOpenRooms(joinOpts.mode);
+      const preferred = openRooms.find(
+        (r) => !r.isPrivate && r.clients < r.maxClients && (!options.mapId || r.mapId === joinOpts.mapId)
+      );
+      if (preferred) {
+        const room = await this.client.joinById(preferred.roomId, joinOpts);
+        return this._attachRoom(room, preferred.mapId || joinOpts.mapId);
       }
-      const candidates = await this._getJoinablePublicRooms(client, options.mapId);
-      for (const candidate of candidates.slice(0, 3)) {
-        try {
-          const photonRoom = await client.joinRoom(candidate.name);
-          return this._setupEnteredRoom(photonRoom, { ...options, isPrivate: false });
-        } catch (err) {
-          if (
-            isRealtimeError(err) &&
-            (err.code === 'roomFull' || err.code === 'roomClosed' || err.code === 'roomNotFound' || err.code === 'noMatchFound')
-          ) {
-            continue;
-          }
-          throw err;
-        }
-      }
-      return null;
+      const room = await this.client.create(ROOM_TYPE, {
+        ...joinOpts,
+        roomCode: generateClientRoomCode(6),
+      });
+      return this._attachRoom(room, joinOpts.mapId);
     } catch (err) {
-      if (!isRealtimeError(err) || err.code !== 'noMatchFound') {
-        this.lastError = this._formatPhotonError(err, 'No open rooms found.');
-      }
-      return null;
-    }
-  }
-
-  async playOnline(options = {}) {
-    this.lastError = '';
-    try {
-      const client = await this._ensureConnected(options.username);
-      if (client.isInRoom) {
-        await client.leaveRoom(false);
-      }
-      const candidates = await this._getJoinablePublicRooms(client, options.mapId);
-      for (const candidate of candidates.slice(0, 3)) {
-        try {
-          const photonRoom = await client.joinRoom(candidate.name);
-          return this._setupEnteredRoom(photonRoom, { ...options, isPrivate: false });
-        } catch (err) {
-          if (
-            isRealtimeError(err) &&
-            (err.code === 'roomFull' || err.code === 'roomClosed' || err.code === 'roomNotFound' || err.code === 'noMatchFound')
-          ) {
-            continue;
-          }
-          throw err;
-        }
-      }
-      return await this.createPublicRoom(options);
-    } catch (err) {
-      this.lastError = this._formatPhotonError(err, 'Could not join online match.');
+      this.lastError = err?.message || 'Could not connect to multiplayer arena';
       return null;
     }
   }
 
   async createPublicRoom(options = {}) {
-    return this._createPhotonRoom(options, { isPrivate: false });
+    await this.leave(false);
+    const joinOpts = this._buildJoinOptions({
+      ...options,
+      isPrivate: false,
+      roomCode: options.roomCode || generateClientRoomCode(6),
+    });
+    try {
+      const room = await this.client.create(ROOM_TYPE, joinOpts);
+      return this._attachRoom(room, joinOpts.mapId);
+    } catch (err) {
+      this.lastError = err?.message || 'Failed to create public room';
+      return null;
+    }
   }
 
   async createPrivateRoom(options = {}) {
-    return this._createPhotonRoom(options, { isPrivate: true });
+    await this.leave(false);
+    const joinOpts = this._buildJoinOptions({
+      ...options,
+      isPrivate: true,
+      roomCode: options.roomCode || generateClientRoomCode(6),
+    });
+    try {
+      const room = await this.client.create(ROOM_TYPE, joinOpts);
+      return this._attachRoom(room, joinOpts.mapId);
+    } catch (err) {
+      this.lastError = err?.message || 'Failed to create private room';
+      return null;
+    }
   }
 
   async createInstantFriendsRoom(options = {}) {
-    return this._createPhotonRoom({ ...options, maxPlayers: 10 }, { isPrivate: true });
+    return this.createPrivateRoom(options);
+  }
+
+  async joinByCode(code, options = {}) {
+    const cleanCode = normalizeRoomCode(code);
+    if (cleanCode.length < 4) {
+      this.lastError = 'Please enter a valid 6-character room code.';
+      return null;
+    }
+    await this.leave(false);
+    const joinOpts = this._buildJoinOptions({ ...options, roomCode: cleanCode });
+    try {
+      const room = await this.client.joinById(cleanCode, joinOpts);
+      return this._attachRoom(room, joinOpts.mapId);
+    } catch (err) {
+      const raw = String(err?.message || '');
+      if (/not found|404|locked|full|maxClients/i.test(raw)) {
+        this.lastError = /locked|full|maxClients/i.test(raw)
+          ? `Room ${cleanCode} is full.`
+          : `Room ${cleanCode} has expired or was not found.`;
+      } else {
+        this.lastError = raw || `Could not join room ${cleanCode}.`;
+      }
+      return null;
+    }
   }
 
   async joinByRoomId(roomId, options = {}) {
     return this.joinByCode(roomId, options);
   }
 
-  async joinByCode(rawCode, options = {}) {
-    this.lastError = '';
-    const code = sanitizeRoomLookup(String(rawCode || '')).toUpperCase();
-    if (!code) {
-      this.lastError = 'Enter a valid room code or invite link.';
-      return null;
-    }
+  async fetchOpenRooms(modeFilter = '') {
     try {
-      const client = await this._ensureConnected(options.username);
-      if (client.isInRoom) {
-        await client.leaveRoom(false);
-      }
-      const photonRoom = await client.joinRoom(code);
-      return this._setupEnteredRoom(photonRoom, options, { forceRoomCode: photonRoom.customProperties?.roomCode || code });
-    } catch (err) {
-      this.lastError = this._formatPhotonError(err, 'Room not found or already closed.');
-      return null;
+      const res = await fetch(`${resolveHttpBase()}/api/rooms`, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+      });
+      if (!res.ok) return [];
+      const data = await res.json();
+      const list = Array.isArray(data?.rooms) ? data.rooms : [];
+      return modeFilter ? list.filter((r) => !r.mode || r.mode === modeFilter) : list;
+    } catch {
+      return [];
     }
   }
 
   async tryReconnect() {
-    if (!this._lastRoomCode || !this._joinOptions) return null;
-    return this.joinByCode(this._lastRoomCode, this._joinOptions);
+    try {
+      if (typeof window === 'undefined' || !window.sessionStorage) return null;
+      const raw = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+      if (!raw) return null;
+      const saved = JSON.parse(raw);
+      if (!saved?.reconnectionToken || Date.now() - (saved.ts || 0) > 60000) {
+        this._clearSessionMeta();
+        return null;
+      }
+      const room = await this.client.reconnect(saved.reconnectionToken);
+      return this._attachRoom(room, saved.mapId || 'deep_moss');
+    } catch {
+      this._clearSessionMeta();
+      return null;
+    }
+  }
+
+  /**
+   * Called from Phaser's 60fps `update()` loop (zero React state updates!).
+   * Advances Colyseus v0.18 Predict + Reconciler and emits exactly the fixed-step send budget.
+   */
+  tickFrame(nowMs, dx, dy, boost = false, dash = false, attack = false, block = false, aimAngle = 0) {
+    if (!this.room || !this.predict || !this.inputHandle) return;
+    this._tryBindLocalReconciler();
+
+    this._pendingInput.dx = dx;
+    this._pendingInput.dy = dy;
+    this._pendingInput.boost = Boolean(boost);
+    if (dash) this._pendingInput.dash = true;
+    if (attack) this._pendingInput.attack = true;
+    this._pendingInput.block = Boolean(block);
+    this._pendingInput.aimAngle = aimAngle || 0;
+
+    const steps = this.predict.tick(nowMs);
+    for (let i = 0; i < steps; i++) {
+      this.inputHandle.data.dx = this._pendingInput.dx;
+      this.inputHandle.data.dy = this._pendingInput.dy;
+      this.inputHandle.data.boost = this._pendingInput.boost;
+      this.inputHandle.data.dash = this._pendingInput.dash;
+      this.inputHandle.data.attack = this._pendingInput.attack;
+      this.inputHandle.data.block = this._pendingInput.block;
+      this.inputHandle.data.aimAngle = this._pendingInput.aimAngle;
+      this.inputHandle.send();
+
+      // Consume one-shot edge-triggered actions after the first fixed step
+      this._pendingInput.dash = false;
+      this._pendingInput.attack = false;
+    }
+  }
+
+  // Compatibility alias for callers using sendInput(dx, dy, boost)
+  sendInput(dx, dy, boost = false, dash = false, attack = false, block = false, aimAngle = 0) {
+    this._pendingInput.dx = dx;
+    this._pendingInput.dy = dy;
+    this._pendingInput.boost = Boolean(boost);
+    if (dash) this._pendingInput.dash = true;
+    if (attack) this._pendingInput.attack = true;
+    this._pendingInput.block = Boolean(block);
+    this._pendingInput.aimAngle = aimAngle || 0;
+  }
+
+  /**
+   * Unified render read for BOTH locally-predicted player (reconciler) AND smoothly interpolated remote players/enemies.
+   */
+  getPredictedValue(entity, field, fallback = 0) {
+    if (!entity) return fallback;
+    if (this.predict) {
+      try {
+        const val = this.predict.value(entity, field);
+        if (typeof val === 'number' && Number.isFinite(val)) return val;
+      } catch {
+        // Fallback to raw schema value
+      }
+    }
+    const raw = entity[field];
+    return typeof raw === 'number' && Number.isFinite(raw) ? raw : fallback;
+  }
+
+  respawn() {
+    this.room?.send('respawn');
+  }
+
+  updateDeathMessage(deathMessage, publicKillAnnounce) {
+    this.room?.send('update_death_message', { deathMessage, publicKillAnnounce });
+  }
+
+  updateAccountLevel(accountLevel) {
+    this.room?.send('update_account_level', {
+      accountLevel: Math.max(1, Math.min(200, Math.floor(Number(accountLevel) || 1))),
+    });
   }
 
   getRoomShareInfo() {
-    const r = this.room;
-    if (!r) return null;
-    const maxPlayers = Number(r.state?.maxPlayers) || 10;
-    let humanCount = 0;
-    r.state?.players?.forEach((p) => {
-      if (!p.isBot) humanCount += 1;
-    });
+    const code = normalizeRoomCode(this.room?.state?.roomCode || this.room?.roomId || this.lastRoomInfo?.roomCode || '');
+    const mapId = normalizeMapId(this.room?.state?.mapId || this.lastRoomInfo?.mapId || 'deep_moss');
     return {
-      roomId: r.state?.roomCode || r.roomId,
-      roomCode: r.state?.roomCode || r.roomId,
-      mapId: r.state?.mapId || 'deep_moss',
-      humanCount,
-      maxPlayers,
-      isJoinable: humanCount < maxPlayers,
+      roomCode: code,
+      roomId: code,
+      mapId,
+      isPrivate: Boolean(this.room?.state?.isPrivate ?? this.lastRoomInfo?.isPrivate),
+      shareUrl: buildShareLink(code, mapId),
     };
   }
 
   getLiveRoomDetails() {
-    const r = this.room;
-    if (!r) return null;
-    const members = [];
+    if (!this.room) return null;
+    const info = this.getRoomShareInfo();
+    const hostId = this.room.state?.hostSessionId || '';
+    const localSid = this.room.sessionId;
     let humanCount = 0;
-    r.state?.players?.forEach((p, id) => {
-      if (!p.isBot) humanCount += 1;
+    const members = [];
+    this.room.state?.players?.forEach((p, id) => {
+      const isBot = Boolean(p.isBot);
+      if (!isBot) humanCount += 1;
       members.push({
-        id,
-        name: p.name || 'Warrior',
-        isBot: Boolean(p.isBot),
-        isLocal: id === r.sessionId,
-        isHost: Boolean(p.isHost),
-        alive: Boolean(p.alive),
-        swordCount: p.swordCount || 0,
-        level: p.level || 1,
+        id: id || p.id,
+        name: p.name || 'Blade',
+        swordCount: Number(p.swordCount || 2),
+        isLocal: id === localSid,
+        isBot,
+        isHost: Boolean(hostId && id === hostId),
       });
     });
-    members.sort(
-      (a, b) =>
-        Number(a.isBot) - Number(b.isBot) ||
-        Number(b.isLocal) - Number(a.isLocal) ||
-        (b.swordCount || 0) - (a.swordCount || 0)
-    );
+    members.sort((a, b) => {
+      if (a.isLocal !== b.isLocal) return a.isLocal ? -1 : 1;
+      if (a.isBot !== b.isBot) return a.isBot ? 1 : -1;
+      return b.swordCount - a.swordCount;
+    });
+    const maxPlayers = this.room.state?.maxPlayers || MAX_ROOM_PARTICIPANTS;
     return {
-      isConnected: true,
-      roomId: r.roomId,
-      roomCode: r.state?.roomCode || r.roomId,
-      isPrivate: Boolean(r.state?.isPrivate),
-      mapId: r.state?.mapId || 'deep_moss',
-      maxPlayers: Number(r.state?.maxPlayers) || 10,
+      ...info,
+      sessionId: localSid,
       humanCount,
+      maxPlayers,
+      isJoinable: humanCount < maxPlayers,
+      phase: this.room.state?.phase || 'playing',
       members,
     };
   }
 
-  sendInput(dx, dy, boost = false) {
-    if (!this.client?.isInRoom || !this.client.room) return;
-    if (this.client.room.isMasterClient && this._hostSim) {
-      this._hostSim.setInput(dx, dy, boost);
-      return;
-    }
-
-    const qx = Math.round((Number(dx) || 0) * 1000) / 1000;
-    const qy = Math.round((Number(dy) || 0) * 1000) / 1000;
-    const b = Boolean(boost);
-    const isZeroMove = qx === 0 && qy === 0;
-    const wasZeroMove = this._lastSentDx === 0 && this._lastSentDy === 0;
-    const isZeroAll = isZeroMove && !b;
-    const wasZeroAll = wasZeroMove && !this._lastSentBoost;
-    if (isZeroAll && wasZeroAll) return;
-
-    const stopJustReleased = isZeroMove && !wasZeroMove;
-    const now = performance.now();
-    const changed = qx !== this._lastSentDx || qy !== this._lastSentDy || b !== this._lastSentBoost;
-    if (!changed && now - this.lastInputSentAt < 110) return;
-    if (!isZeroAll && !stopJustReleased && changed && !wasZeroAll && now - this.lastInputSentAt < 22 && b === this._lastSentBoost) return;
-
-    this.lastInputSentAt = now;
-    this._lastSentDx = qx;
-    this._lastSentDy = qy;
-    this._lastSentBoost = b;
-    try {
-      this.client.sendEvent(EV_INPUT, { dx: qx, dy: qy, boost: b }, { reliable: false, receivers: 'masterClient' });
-    } catch {}
-  }
-
-  respawn() {
-    if (!this.client?.isInRoom || !this.client.room) return;
-    if (this.client.room.isMasterClient && this._hostSim) {
-      this._hostSim.respawnLocal();
-      this._broadcastStateNow(false);
-      return;
-    }
-    try {
-      this.client.sendEvent(EV_RESPAWN, 1, { reliable: true, receivers: 'masterClient' });
-    } catch {}
-  }
-
-  updateDeathMessage(deathMessage, publicKillAnnounce) {
-    if (!this.client?.isInRoom || !this.client.room) return;
-    try {
-      this.client.setPlayerProperties({
-        deathMessage: deathMessage || DEFAULT_DEATH_MESSAGE,
-        publicKillAnnounce: Boolean(publicKillAnnounce),
-      });
-    } catch {}
-    if (this.client.room.isMasterClient && this._hostSim) {
-      this._hostSim.updatePlayerDeathMessage(this._hostSim.localId, deathMessage, publicKillAnnounce);
-      return;
-    }
-    try {
-      this.client.sendEvent(
-        EV_DEATH_MSG,
-        encodeJsonBytes({ deathMessage, publicKillAnnounce }),
-        { reliable: true, receivers: 'masterClient' }
-      );
-    } catch {}
-  }
-
-  updateAccountLevel(accountLevel) {
-    if (!this.client?.isInRoom || !this.client.room) return;
-    const safeLevel = Math.max(1, Math.min(200, Math.floor(Number(accountLevel) || 1)));
-    try {
-      this.client.setPlayerProperties({ accountLevel: safeLevel });
-    } catch {}
-    if (this.client.room.isMasterClient && this._hostSim) {
-      this._hostSim.updatePlayerAccountLevel(this._hostSim.localId, safeLevel);
-      this._broadcastStateNow(false);
-      return;
-    }
-    try {
-      this.client.sendEvent(
-        EV_ACCOUNT_LEVEL,
-        encodeJsonBytes({ accountLevel: safeLevel }),
-        { reliable: true, receivers: 'masterClient' }
-      );
-    } catch {}
-  }
-
-  async leave() {
-    this._stopHostLoop();
-    this._hostSim = null;
-    this._guestState = createEmptyStateMirror();
-    if (this.client?.isInRoom) {
+  async leave(clearUrl = true) {
+    const active = this.room;
+    this._cleanupActivePrediction();
+    this.room = null;
+    this._clearSessionMeta();
+    if (clearUrl) clearBrowserRoomUrl();
+    if (active) {
       try {
-        await this.client.leaveRoom(false);
-      } catch {}
+        await active.leave(true);
+      } catch {
+        // Already closed
+      }
     }
   }
 }
 
-export const multiplayerClient = new MultiplayerClient();
+export const multiplayerClient = new BladeMultiplayerClient();

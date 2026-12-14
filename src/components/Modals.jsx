@@ -47,7 +47,6 @@ import {
   sanitizeUsername,
 } from '../utils/sanitize.js';
 import { multiplayerClient } from '../multiplayer/MultiplayerClient.js';
-import { crazyGames } from '../crazygames/CrazyGamesSDK.js';
 import { soundEngine } from '../audio/SoundEngine.js';
 import { cacheCloudLeaderboard, getLeaderboardEntries } from '../data/LocalLeaderboard.js';
 import { computeLevelState, computePurchaseProgressionXp } from '../data/ProgressionSystem.js';
@@ -1333,7 +1332,7 @@ export function SettingsModal({ profile, onUpdateProfile, onClose }) {
         </div>
 
         <div className="cartoon-well rounded-2xl p-3 text-xs font-bold text-slate-300 flex items-center justify-between">
-          <span>CrazyGames Data Sync: {crazyGames.isDataModuleAvailable() ? 'Active' : 'Local Fallback'}</span>
+          <span>Multiplayer: Colyseus v0.18 + Cloud Sync</span>
           <span>WASD / Arrows / Touch</span>
         </div>
       </div>
@@ -1601,57 +1600,3 @@ export function MultiplayerModal({
     </ModalFrame>
   );
 }
-
-export function AdPreviewModal({ adState, onComplete, onCancel }) {
-  const [secondsLeft, setSecondsLeft] = useState(3);
-
-  useEffect(() => {
-    if (!adState) return;
-    setSecondsLeft(3);
-    const id = setInterval(() => {
-      setSecondsLeft((prev) => {
-        if (prev <= 1) {
-          clearInterval(id);
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => clearInterval(id);
-  }, [adState]);
-
-  if (!adState) return null;
-
-  return (
-    <div className="fixed inset-0 z-[60] bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="cartoon-panel animate-cartoon-pop w-full max-w-sm rounded-3xl p-6 text-center">
-        <Tv className="w-10 h-10 text-[#38BDF8] mx-auto mb-3" />
-        <h3 className="font-display text-xl font-bold text-[#FFFDF7] mb-1 comic-stroke-sm">Rewarded Sponsor Preview</h3>
-        <p className="text-xs text-slate-300 font-bold mb-4">
-          {adState.label}
-        </p>
-
-        <div className="cartoon-well py-4 mb-4 rounded-2xl font-display text-3xl font-bold text-[#FFD426] comic-stroke-sm">
-          {secondsLeft > 0 ? `${secondsLeft}s` : 'Reward Ready!'}
-        </div>
-
-        <div className="flex gap-2.5">
-          <button
-            onClick={onCancel}
-            className="cartoon-btn-sm flex-1 py-2.5 rounded-2xl bg-[#34466E] text-[#FFFDF7] text-xs font-display font-bold cursor-pointer"
-          >
-            Cancel
-          </button>
-          <button
-            disabled={secondsLeft > 0}
-            onClick={onComplete}
-            className="cartoon-btn-sm flex-1 py-2.5 rounded-2xl bg-gradient-to-b from-[#34D399] to-[#10B981] disabled:opacity-40 text-[#082417] text-xs font-display font-bold cursor-pointer"
-          >
-            Claim Reward
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-

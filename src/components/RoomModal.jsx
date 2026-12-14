@@ -16,8 +16,13 @@ import {
   X,
 } from 'lucide-react';
 import { ARENA_MAPS } from '../data/gameConfig.js';
-import { crazyGames } from '../crazygames/CrazyGamesSDK.js';
 import { multiplayerClient } from '../multiplayer/MultiplayerClient.js';
+import {
+  buildShareLink,
+  copyTextToClipboard,
+  SHARE_BASE_URL,
+  shareOrCopyInviteLink,
+} from '../multiplayer/shareLinks.js';
 import { getCartoonArenaPreviewUrl } from '../systems/CartoonArt.js';
 
 export default function RoomModal({
@@ -66,18 +71,15 @@ export default function RoomModal({
   }, [inMatch]);
 
   const shareLink = liveRoom
-    ? crazyGames.createInviteLink({
-        roomId: liveRoom.roomCode || liveRoom.roomId,
-        mapId: liveRoom.mapId,
-      })
-    : 'https://rakeshbhardwaj.itch.io/bladefight';
+    ? buildShareLink(liveRoom.roomCode || liveRoom.roomId, liveRoom.mapId)
+    : SHARE_BASE_URL;
 
   const copyText = async (text, label) => {
-    try {
-      await navigator.clipboard?.writeText?.(text);
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
       setCopiedWhat(label);
       setTimeout(() => setCopiedWhat(''), 2000);
-    } catch {
+    } else {
       setErrorMsg(`Copy failed. Share: ${text}`);
     }
   };
@@ -86,7 +88,7 @@ export default function RoomModal({
     try {
       const text = await navigator.clipboard?.readText?.();
       if (text) {
-        setCodeInput(text.trim().toUpperCase());
+        setCodeInput(text.trim());
         if (errorMsg) setErrorMsg('');
       }
     } catch {
@@ -95,19 +97,16 @@ export default function RoomModal({
   };
 
   const handleNativeShare = async () => {
-    if (navigator.share) {
-      try {
-        await navigator.share({
-          title: 'Join my BladeFight.io Room',
-          text: liveRoom?.roomCode ? `Join my room! Code: ${liveRoom.roomCode}` : 'Join my BladeFight.io arena!',
-          url: shareLink,
-        });
-        return;
-      } catch {
-        // Fallback to copy below
-      }
+    const res = await shareOrCopyInviteLink({
+      roomCode: liveRoom?.roomCode || liveRoom?.roomId,
+      mapId: liveRoom?.mapId || mapChoice,
+    });
+    if (res.copied || res.shared) {
+      setCopiedWhat('link');
+      setTimeout(() => setCopiedWhat(''), 2000);
+    } else {
+      setErrorMsg(`Share link: ${res.url}`);
     }
-    await copyText(shareLink, 'link');
   };
 
   const handleCreate = async () => {
@@ -225,8 +224,13 @@ export default function RoomModal({
               </button>
             </div>
 
+            {/* Direct Share URL Preview */}
+            <div className="cartoon-well rounded-xl px-3 py-1.5 text-[11px] font-mono-num text-sky-300 truncate select-all">
+              {shareLink}
+            </div>
+
             {/* Live Members inside this Room */}
-            {liveRoom.members.length > 0 && (
+            {(liveRoom.members || []).length > 0 && (
               <div className="pt-2.5 border-t border-slate-800/80 space-y-1.5">
                 <div className="flex items-center justify-between text-[11px] font-semibold text-slate-400">
                   <span className="flex items-center gap-1">
@@ -331,11 +335,11 @@ export default function RoomModal({
                   type="text"
                   value={codeInput}
                   onChange={(e) => {
-                    setCodeInput(e.target.value.toUpperCase());
+                    setCodeInput(e.target.value);
                     if (errorMsg) setErrorMsg('');
                   }}
-                  placeholder="ROOM CODE (e.g. K7P4XM)"
-                  className="cartoon-well w-full h-13 pl-4 pr-24 rounded-2xl focus:border-[#38BDF8] outline-none text-base sm:text-lg font-mono-num font-black text-[#FFD426] placeholder:text-slate-500 placeholder:font-sans placeholder:font-bold placeholder:text-xs tracking-widest text-center uppercase"
+                  placeholder="BLADE7 or playbladefight.web.app/?room=..."
+                  className="cartoon-well w-full h-13 pl-4 pr-24 rounded-2xl focus:border-[#38BDF8] outline-none text-base sm:text-lg font-mono-num font-black text-[#FFD426] placeholder:text-slate-500 placeholder:font-sans placeholder:font-bold placeholder:text-xs tracking-wider text-center"
                 />
                 <button
                   type="button"

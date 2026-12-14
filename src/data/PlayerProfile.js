@@ -1,4 +1,3 @@
-import { crazyGames } from '../crazygames/CrazyGamesSDK.js';
 import { ARENA_MAPS, CHARACTERS, SWORD_SKINS } from './gameConfig.js';
 import {
   PROGRESSION_ACHIEVEMENTS,
@@ -194,7 +193,10 @@ export function createDefaultProfile() {
 export async function loadPlayerProfile() {
   const base = createDefaultProfile();
   try {
-    const raw = await crazyGames.dataGetItem(PROFILE_STORAGE_KEY);
+    const raw =
+      typeof window !== 'undefined' && window.localStorage
+        ? window.localStorage.getItem(PROFILE_STORAGE_KEY)
+        : null;
     if (raw) {
       const parsed = JSON.parse(raw);
       const merged = normalizeAndReconcileProfile({
@@ -211,16 +213,10 @@ export async function loadPlayerProfile() {
         unlockedAchievements: Array.from(new Set([...(base.unlockedAchievements || []), ...(parsed.unlockedAchievements || [])])),
       });
       merged.customName = Boolean(parsed.customName || !/^Blade\d{3}$/.test(merged.username));
-      if (crazyGames.user?.username && !merged.customName && /^Blade\d{3}$/.test(merged.username)) {
-        merged.username = sanitizeUsername(crazyGames.user.username);
-      }
       return merged;
     }
   } catch {}
 
-  if (crazyGames.user?.username && !base.customName) {
-    base.username = sanitizeUsername(crazyGames.user.username);
-  }
   return base;
 }
 
@@ -232,7 +228,6 @@ export async function savePlayerProfile(profile) {
       window.localStorage.setItem(PROFILE_STORAGE_KEY, serialized);
     }
   } catch {}
-  await crazyGames.dataSetItem(PROFILE_STORAGE_KEY, serialized);
   return safe;
 }
 
