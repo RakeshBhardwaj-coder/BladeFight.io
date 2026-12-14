@@ -2028,6 +2028,7 @@ export class ArenaScene extends Phaser.Scene {
     const maxSearchRange = Math.max(2600, Math.round(1450 / cssZoom));
     const offscreenDist = Math.max(360, Math.min(wv.width, wv.height) * 0.44);
     const minRange = Math.max(125, (lp.swordRange || 46) + 45);
+    const friends = [];
     const threats = [];
     const targets = [];
 
@@ -2035,36 +2036,65 @@ export class ArenaScene extends Phaser.Scene {
       if (pid === localId || !p.alive) return;
       const lvl = p.level || 1;
       const swords = p.swordCount || 0;
+      const isFriend = !p.isBot;
       const isKing = Boolean(p.isKing);
       const isStronger = lvl > myLevel || swords > mySwords || isKing;
-      const dx = p.x - originX;
-      const dy = p.y - originY;
+      const pView = this.playerViews.get(pid);
+      const px = pView ? pView.container.x : p.x;
+      const py = pView ? pView.container.y : p.y;
+      const dx = px - originX;
+      const dy = py - originY;
       const dist = Math.hypot(dx, dy);
+
+      if (isFriend) {
+        // Always show real friends in green from anywhere across the arena once outside immediate blade range
+        if (dist >= minRange) {
+          const cleanName = String(p.name || 'Friend').replace(/^King\s+/i, '').trim().slice(0, 10) || 'Friend';
+          friends.push({
+            dx,
+            dy,
+            dist,
+            lvl: Math.max(lvl, swords),
+            name: cleanName,
+            isFriend: true,
+            isKing,
+            isSearch: false,
+          });
+        }
+        return;
+      }
+
       if (isStronger && dist >= minRange && dist <= maxThreatRange) {
-        threats.push({ dx, dy, dist, lvl: Math.max(lvl, swords), isKing, isSearch: false });
+        threats.push({ dx, dy, dist, lvl: Math.max(lvl, swords), isFriend: false, isKing, isSearch: false });
       } else if (!isStronger && dist >= offscreenDist && dist <= maxSearchRange) {
-        targets.push({ dx, dy, dist, lvl: Math.max(lvl, swords), isKing: false, isSearch: true });
+        targets.push({ dx, dy, dist, lvl: Math.max(lvl, swords), isFriend: false, isKing: false, isSearch: true });
       }
     });
 
-    state.enemies?.forEach((e) => {
+    state.enemies?.forEach((e, eid) => {
       const eLevel = Math.max(1, e.swordCount || 1);
       const isKing = Boolean(e.isKing);
       const isStronger = eLevel > myLevel || eLevel > mySwords || isKing;
-      const dx = e.x - originX;
-      const dy = e.y - originY;
+      const eView = this.enemyViews.get(eid);
+      const ex = eView ? eView.container.x : e.x;
+      const ey = eView ? eView.container.y : e.y;
+      const dx = ex - originX;
+      const dy = ey - originY;
       const dist = Math.hypot(dx, dy);
       if (isStronger && dist >= minRange && dist <= maxThreatRange) {
-        threats.push({ dx, dy, dist, lvl: eLevel, isKing, isSearch: false });
+        threats.push({ dx, dy, dist, lvl: eLevel, isFriend: false, isKing, isSearch: false });
       } else if (!isStronger && dist >= offscreenDist && dist <= maxSearchRange) {
-        targets.push({ dx, dy, dist, lvl: eLevel, isKing: false, isSearch: true });
+        targets.push({ dx, dy, dist, lvl: eLevel, isFriend: false, isKing: false, isSearch: true });
       }
     });
 
+    friends.sort((a, b) => a.dist - b.dist);
     threats.sort((a, b) => a.dist - b.dist);
     targets.sort((a, b) => a.dist - b.dist);
-    const pointers = threats.slice(0, 4);
-    const searchSlots = Math.min(2, Math.max(1, 5 - pointers.length));
+
+    // Prioritize all real friends first (green), then bot/enemy threats (red/yellow) and targets (blue)
+    const pointers = [...friends, ...threats.slice(0, 4)];
+    const searchSlots = Math.min(2, Math.max(1, 5 - Math.min(4, threats.length)));
     for (let i = 0; i < searchSlots && i < targets.length; i++) {
       pointers.push(targets[i]);
     }
@@ -2097,6 +2127,7 @@ export class ArenaScene extends Phaser.Scene {
         color: '#FEF08A',
         stroke: '#0B101B',
         strokeThickness: 4,
+        align: 'center',
         resolution: tRes,
       }).setOrigin(0.5);
       t.setDepth(96);
@@ -2114,7 +2145,7 @@ export class ArenaScene extends Phaser.Scene {
       const ax = originX + Math.cos(ang) * r;
       const ay = originY + Math.sin(ang) * r;
 
-      const sz = th.isSearch ? 0.82 : 1;
+      const sz = th.isFriend ? 1.06 : th.isSearch ? 0.82 : 1;
       const tipX = ax + Math.cos(ang) * 14 * arrowScale * sz;
       const tipY = ay + Math.sin(ang) * 14 * arrowScale * sz;
       const leftX = ax + Math.cos(ang + 2.42) * 12 * arrowScale * sz;
@@ -2122,18 +2153,22 @@ export class ArenaScene extends Phaser.Scene {
       const rightX = ax + Math.cos(ang - 2.42) * 12 * arrowScale * sz;
       const rightY = ay + Math.sin(ang - 2.42) * 12 * arrowScale * sz;
 
-      const fillCol = th.isKing ? 0xfbbf24 : th.isSearch ? 0x38bdf8 : 0xf43f5e;
-      this.threatGraphics.fillStyle(fillCol, th.isSearch ? 0.78 : pulse);
+      const fillCol = th.isFriend ? 0x22c55e : th.isKing ? 0xfbbf24 : th.isSearch ? 0x38bdf8 : 0xf43f5e;
+      this.threatGraphics.fillStyle(fillCol, th.isFriend ? 0.96 : th.isSearch ? 0.78 : pulse);
       this.threatGraphics.lineStyle(2 * arrowScale * sz, 0x090d16, 0.95);
       this.threatGraphics.fillTriangle(tipX, tipY, leftX, leftY, rightX, rightY);
       this.threatGraphics.strokeTriangle(tipX, tipY, leftX, leftY, rightX, rightY);
 
       const lbl = this.threatLabels[i];
       lbl.setVisible(true);
-      lbl.setScale(arrowScale * sz);
-      lbl.setPosition(originX + Math.cos(ang) * (r - 22 * arrowScale * sz), originY + Math.sin(ang) * (r - 22 * arrowScale * sz));
-      lbl.setText(`Lv.${th.lvl}`);
-      lbl.setColor(th.isKing ? '#FDE047' : th.isSearch ? '#7DD3FC' : '#FDA4AF');
+      lbl.setScale(arrowScale * (th.isFriend ? 0.94 : sz));
+      const labelPull = th.isFriend ? 28 : 22;
+      lbl.setPosition(
+        originX + Math.cos(ang) * (r - labelPull * arrowScale * sz),
+        originY + Math.sin(ang) * (r - labelPull * arrowScale * sz)
+      );
+      lbl.setText(th.isFriend ? `${th.name}\nLv.${th.lvl}` : `Lv.${th.lvl}`);
+      lbl.setColor(th.isFriend ? '#4ADE80' : th.isKing ? '#FDE047' : th.isSearch ? '#7DD3FC' : '#FDA4AF');
     }
   }
 
