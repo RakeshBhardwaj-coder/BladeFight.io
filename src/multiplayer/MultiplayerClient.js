@@ -13,6 +13,7 @@ import {
 
 const ROOM_TYPE = 'blade_room';
 const SESSION_STORAGE_KEY = 'blade_fight_colyseus_session_v1';
+const SERVER_OVERRIDE_STORAGE_KEY = 'blade_fight_colyseus_server_override_v1';
 
 function normalizeEndpointUrl(raw) {
   const trimmed = String(raw || '').trim().replace(/\/+$/, '');
@@ -27,6 +28,29 @@ function normalizeEndpointUrl(raw) {
   return `${secure ? 'wss' : 'ws'}://${trimmed}`;
 }
 
+function readDynamicServerOverride() {
+  if (typeof window === 'undefined') return '';
+  try {
+    const params = new URLSearchParams(window.location.search || '');
+    const fromQuery = String(params.get('server') || '').trim();
+    if (fromQuery) {
+      if (fromQuery.toLowerCase() === 'reset' || fromQuery.toLowerCase() === 'clear') {
+        window.localStorage?.removeItem?.(SERVER_OVERRIDE_STORAGE_KEY);
+        return '';
+      }
+      const normalized = normalizeEndpointUrl(fromQuery);
+      if (normalized) {
+        window.localStorage?.setItem?.(SERVER_OVERRIDE_STORAGE_KEY, normalized);
+        return normalized;
+      }
+    }
+    const stored = String(window.localStorage?.getItem?.(SERVER_OVERRIDE_STORAGE_KEY) || '').trim();
+    return normalizeEndpointUrl(stored);
+  } catch {
+    return '';
+  }
+}
+
 function getSameOriginWsEndpoint() {
   if (typeof window !== 'undefined' && window.location?.host && /^https?:$/i.test(window.location.protocol)) {
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -35,20 +59,25 @@ function getSameOriginWsEndpoint() {
   return '';
 }
 
-function resolveColyseusEndpoint() {
-  const envUrl = normalizeEndpointUrl(import.meta.env.VITE_COLYSEUS_URL);
-  if (envUrl) {
-    // Avoid Mixed Content blocks when an https:// page has a non-local ws:// env URL
-    if (
-      typeof window !== 'undefined' &&
-      window.location?.protocol === 'https:' &&
-      /^ws:\/\//i.test(envUrl) &&
-      !/^ws:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(envUrl)
-    ) {
-      return envUrl.replace(/^ws:/i, 'wss:');
-    }
-    return envUrl;
+function getConfiguredRemoteEndpoint() {
+  const overrideUrl = readDynamicServerOverride();
+  const raw = overrideUrl || normalizeEndpointUrl(import.meta.env.VITE_COLYSEUS_URL);
+  if (!raw) return '';
+  // Avoid Mixed Content blocks when an https:// page has a non-local ws:// env URL
+  if (
+    typeof window !== 'undefined' &&
+    window.location?.protocol === 'https:' &&
+    /^ws:\/\//i.test(raw) &&
+    !/^ws:\/\/(localhost|127\.0\.0\.1)(:|\/|$)/i.test(raw)
+  ) {
+    return raw.replace(/^ws:/i, 'wss:');
   }
+  return raw;
+}
+
+function resolveColyseusEndpoint() {
+  const remote = getConfiguredRemoteEndpoint();
+  if (remote) return remote;
   return getSameOriginWsEndpoint() || 'ws://localhost:3000';
 }
 
@@ -61,8 +90,14 @@ function resolveCandidateEndpoints(primaryEndpoint) {
 
   add(primaryEndpoint || resolveColyseusEndpoint());
 
+  const configuredRemote = getConfiguredRemoteEndpoint();
+  if (configuredRemote) add(configuredRemote);
+
   const sameOrigin = getSameOriginWsEndpoint();
-  if (sameOrigin) add(sameOrigin);
+  // Only fall back to same-origin on localhost / non-Firebase-static hosts
+  if (sameOrigin && (typeof window === 'undefined' || !/web\.app$|firebaseapp\.com$/i.test(window.location?.hostname || ''))) {
+    add(sameOrigin);
+  }
 
   // Local VS Code convenience: if frontend is opened on another local port (e.g. Vite 5173 or Live Server 5500),
   // automatically fall back to the local Colyseus server ports.
@@ -84,7 +119,7 @@ function endpointToHttpBase(wsEndpoint) {
   return clean.replace(/^wss:/i, 'https:').replace(/^ws:/i, 'http:').replace(/\/+$/, '');
 }
 
-function safeColyseusFetch(input, init = {}) {
+async function safeColyseusFetch(input, init = {}) {
   const urlStr = typeof input === 'string' ? input : input?.url || String(input);
   let isSameOrigin = false;
   try {
@@ -106,23 +141,51 @@ function safeColyseusFetch(input, init = {}) {
     mode: isSameOrigin ? 'same-origin' : 'cors',
   };
 
-  return fetch(urlStr, cleanInit);
+  const res = await fetch(urlStr, cleanInit);
+
+  // Detect static Firebase Hosting / CDN responses (405 or HTML SPA fallback on /matchmake/*)
+  if (/\/matchmake\//i.test(urlStr)) {
+    const ct = String(res.headers.get('content-type') || '').toLowerCase();
+    if (res.status === 405 || ct.includes('text/html')) {
+      const err = new Error('STATIC_HOST_NO_COLYSEUS');
+      err.code = 'STATIC_HOST_NO_COLYSEUS';
+      throw err;
+    }
+  }
+
+  return res;
 }
 
 function createColyseusClient(endpoint) {
   return new Client(endpoint, { fetchFn: safeColyseusFetch });
 }
 
-function isNetworkFetchError(err) {
+function isStaticHostError(err) {
+  const msg = String(err?.message || err?.code || '');
+  return /STATIC_HOST_NO_COLYSEUS|method not allowed/i.test(msg);
+}
+
+function isColdStartOrNetworkError(err) {
   const msg = String(err?.message || err || '');
-  return /failed to fetch|networkerror|load failed|fetch failed|econnrefused|err_connection|network request failed/i.test(
+  const code = Number(err?.code || 0);
+  if (code === 502 || code === 503 || code === 504 || code === 520 || code === 521 || code === 522) {
+    return true;
+  }
+  return /failed to fetch|networkerror|load failed|fetch failed|econnrefused|err_connection|network request failed|bad gateway|service unavailable|gateway timeout|timed out/i.test(
     msg
   );
 }
 
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 function formatFriendlyNetworkError(err, fallbackMsg) {
+  if (isStaticHostError(err)) {
+    return 'No Colyseus game server is connected to this Firebase Hosting site yet. Deploy the free-tier Colyseus server (render.yaml) and set VITE_COLYSEUS_URL=wss://<your-service>.onrender.com in .env.production before running npm run build && firebase deploy.';
+  }
   const raw = String(err?.message || '').trim();
-  if (!isNetworkFetchError(err)) {
+  if (!isColdStartOrNetworkError(err)) {
     return raw || fallbackMsg;
   }
   if (typeof window !== 'undefined') {
@@ -131,11 +194,11 @@ function formatFriendlyNetworkError(err, fallbackMsg) {
     if (proto === 'file:' || host === 'localhost' || host === '127.0.0.1') {
       return 'Cannot reach the multiplayer server. Make sure you started the app with "npm run dev" (port 3000).';
     }
-    if (!String(import.meta.env.VITE_COLYSEUS_URL || '').trim() && /web\.app$|firebaseapp\.com$/i.test(host)) {
-      return 'Multiplayer server is unreachable. Set VITE_COLYSEUS_URL to your deployed Colyseus server URL.';
+    if (!getConfiguredRemoteEndpoint() && /web\.app$|firebaseapp\.com$/i.test(host)) {
+      return 'No Colyseus game server is connected to playbladefight.web.app yet. Deploy render.yaml on Render (free tier) and set VITE_COLYSEUS_URL in .env.production before deploying to Firebase.';
     }
   }
-  return 'Could not reach the multiplayer server. Check your connection and try again.';
+  return 'Free-tier Colyseus server is waking up or unreachable. Please wait 10 seconds and try again.';
 }
 
 function randomMapId() {
@@ -174,29 +237,62 @@ class BladeMultiplayerClient {
       aimAngle: 0,
     };
     this._detachCallbacks = [];
+    this._warmUpStarted = false;
+
+    // Pre-warm remote free-tier Colyseus server (Render / Koyeb / Fly.io) in the background on page load
+    if (typeof window !== 'undefined' && getConfiguredRemoteEndpoint()) {
+      this.warmUpServer();
+    }
+  }
+
+  warmUpServer(endpoint = this.endpoint) {
+    if (this._warmUpStarted && endpoint === this.endpoint) return;
+    if (endpoint === this.endpoint) this._warmUpStarted = true;
+    const base = endpointToHttpBase(endpoint);
+    if (!/^https?:\/\//i.test(base)) return;
+    safeColyseusFetch(`${base}/health`, { method: 'GET', headers: { Accept: 'application/json' } }).catch(() => {});
   }
 
   async _withClientFallback(operation) {
+    const configuredRemote = getConfiguredRemoteEndpoint();
     const candidates = resolveCandidateEndpoints(this.endpoint);
     let lastErr = null;
+
     for (let i = 0; i < candidates.length; i++) {
       const ep = candidates[i];
       const candidateClient = ep === this.endpoint ? this.client : createColyseusClient(ep);
-      try {
-        const result = await operation(candidateClient, ep);
-        if (ep !== this.endpoint) {
-          this.endpoint = ep;
-          this.client = candidateClient;
-        }
-        return result;
-      } catch (err) {
-        lastErr = err;
-        // Only retry another endpoint on network-level fetch failures (not room-not-found / full errors)
-        if (!isNetworkFetchError(err)) {
-          throw err;
+      // Free-tier hosts (Render / Koyeb / Fly.io) can sleep after 15 min idle and need 1-3 retries while waking
+      const maxAttempts = configuredRemote && ep === configuredRemote ? 3 : 1;
+
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
+          const result = await operation(candidateClient, ep);
+          if (ep !== this.endpoint) {
+            this.endpoint = ep;
+            this.client = candidateClient;
+          }
+          this.emit('status', '');
+          return result;
+        } catch (err) {
+          lastErr = err;
+          if (isStaticHostError(err)) {
+            break;
+          }
+          if (!isColdStartOrNetworkError(err)) {
+            this.emit('status', '');
+            throw err;
+          }
+          if (attempt < maxAttempts) {
+            this.emit('status', `Waking free-tier server... (${attempt}/${maxAttempts})`);
+            this.warmUpServer(ep);
+            await sleepMs(attempt * 3000);
+            continue;
+          }
         }
       }
     }
+
+    this.emit('status', '');
     throw lastErr || new Error('Failed to fetch');
   }
 

@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: bladefight-server
+    runtime: node
+    plan: free
+    region: singapore
+    autoDeploy: true
+    buildCommand: npm install --omit=dev
+    startCommand: npm run start:server
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: COLYSEUS_ALLOWED_ORIGINS
+        value: https://playbladefight.web.app,https://playbladefight.firebaseapp.com,http://localhost:3000

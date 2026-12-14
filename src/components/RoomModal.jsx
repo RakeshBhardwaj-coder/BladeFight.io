@@ -38,6 +38,7 @@ export default function RoomModal({
   const [mapChoice, setMapChoice] = useState(selectedMap || 'deep_moss');
   const [codeInput, setCodeInput] = useState('');
   const [busy, setBusy] = useState(false);
+  const [statusText, setStatusText] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [copiedWhat, setCopiedWhat] = useState('');
   const [openRooms, setOpenRooms] = useState([]);
@@ -63,6 +64,9 @@ export default function RoomModal({
     const unsub = multiplayerClient.on('state', () => {
       setLiveRoom(multiplayerClient.getLiveRoomDetails());
     });
+    const unsubStatus = multiplayerClient.on('status', (msg) => {
+      setStatusText(String(msg || ''));
+    });
     const timer = inMatch
       ? setInterval(() => {
           setLiveRoom(multiplayerClient.getLiveRoomDetails());
@@ -70,6 +74,7 @@ export default function RoomModal({
       : null;
     return () => {
       unsub?.();
+      unsubStatus?.();
       if (timer) clearInterval(timer);
     };
   }, [inMatch]);
@@ -362,7 +367,7 @@ export default function RoomModal({
               className="cartoon-btn w-full h-12 rounded-2xl bg-gradient-to-b from-[#38BDF8] via-[#0284C7] to-[#0369A1] disabled:opacity-60 text-[#FFFDF7] font-display font-black text-sm sm:text-base flex items-center justify-center gap-2 cursor-pointer comic-stroke-sm shadow-[0_3px_0_#0369a1]"
             >
               {busy ? <Loader2 className="w-5 h-5 animate-spin" /> : <UserPlus className="w-5 h-5" />}
-              <span>{busy ? 'Connecting to Room...' : 'Join Friend’s Battle!'}</span>
+              <span>{busy ? statusText || 'Connecting to Room...' : 'Join Friend’s Battle!'}</span>
             </button>
 
             <div className="bg-[#121927] border border-slate-800 rounded-2xl p-3 text-xs text-slate-300 space-y-1">
@@ -426,7 +431,7 @@ export default function RoomModal({
               className="cartoon-btn w-full h-12 rounded-2xl bg-gradient-to-b from-[#34D399] via-[#10B981] to-[#059669] disabled:opacity-60 text-[#041A10] font-display font-black text-sm sm:text-base flex items-center justify-center gap-2 cursor-pointer comic-stroke-sm shadow-[0_3px_0_#064e3b]"
             >
               {busy ? <Loader2 className="w-5 h-5 animate-spin" /> : <PlusCircle className="w-5 h-5" />}
-              <span>{busy ? 'Creating Room...' : 'Create Friend Room & Play'}</span>
+              <span>{busy ? statusText || 'Creating Room...' : 'Create Friend Room & Play'}</span>
             </button>
           </div>
         )}

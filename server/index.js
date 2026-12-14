@@ -108,8 +108,11 @@ export async function startServer() {
   const gameServer = new ColyseusServer({
     transport: new WebSocketTransport({
       server: httpServer,
+      pingInterval: 15000,
+      pingMaxRetries: 4,
     }),
     express: async (app) => {
+      app.set('trust proxy', true);
       app.use((req, res, next) => {
         if (req.originalUrl.startsWith('/matchmake')) return next();
         return corsMiddleware(req, res, next);
@@ -167,9 +170,13 @@ export async function startServer() {
       });
 
       const publicDir = path.resolve(process.cwd(), 'public');
-      app.use(express.static(publicDir));
+      if (fs.existsSync(publicDir)) {
+        app.use(express.static(publicDir));
+      }
       const srcAssetsDir = path.resolve(process.cwd(), 'src/assets');
-      app.use('/src/assets', express.static(srcAssetsDir));
+      if (fs.existsSync(srcAssetsDir)) {
+        app.use('/src/assets', express.static(srcAssetsDir));
+      }
 
       if (!IS_PROD && vite) {
         app.use((req, res, next) => {
@@ -180,7 +187,9 @@ export async function startServer() {
         });
       } else {
         const distDir = path.resolve(process.cwd(), 'dist');
-        app.use(express.static(distDir));
+        if (fs.existsSync(distDir)) {
+          app.use(express.static(distDir));
+        }
       }
     },
   });
@@ -190,7 +199,7 @@ export async function startServer() {
   await gameServer.listen(PORT, '0.0.0.0');
 
   // Prepend proxy-header sanitizer BEFORE Colyseus's own prepended request listener:
-  // Multi-hop proxies (Cloud Run / Cloudflare / Nginx) may send comma-separated
+  // Multi-hop proxies (Cloud Run / Cloudflare / Render / Nginx) may send comma-separated
   // `x-forwarded-proto: https, http`, which would otherwise break URL parsing in Colyseus's router.
   httpServer.prependListener('request', (req) => {
     const rawProto = req.headers['x-forwarded-proto'];
@@ -203,7 +212,7 @@ export async function startServer() {
     }
   });
 
-  // Register SPA fallback AFTER Colyseus has mounted `/matchmake/*` routes on the Express app!
+  // Register SPA / Headless fallback AFTER Colyseus has mounted `/matchmake/*` routes on the Express app!
   const expressApp = gameServer.transport.getExpressApp();
   if (!IS_PROD && vite) {
     expressApp.use('*', async (req, res, next) => {
@@ -222,12 +231,38 @@ export async function startServer() {
     });
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
+    const distIndex = path.join(distDir, 'index.html');
+    const hasDistBundle = fs.existsSync(distIndex);
+
     expressApp.get('*', (req, res, next) => {
       if (req.originalUrl.startsWith('/matchmake') || req.originalUrl.startsWith('/api')) {
         return next();
       }
-      res.sendFile(path.join(distDir, 'index.html'));
+      if (hasDistBundle) {
+        res.sendFile(distIndex);
+        return;
+      }
+      // Headless backend-only deploy (e.g. Render / Koyeb / Fly.io free tier serving https://playbladefight.web.app)
+      res.json({
+        ok: true,
+        service: 'BladeFight Colyseus v0.18 Server',
+        frontend: 'https://playbladefight.web.app',
+        health: '/health',
+        rooms: '/api/rooms',
+      });
     });
+  }
+
+  // Optional free-tier keep-alive heartbeat when RENDER_EXTERNAL_URL or KEEP_ALIVE_URL is set
+  const keepAliveBase = String(process.env.KEEP_ALIVE_URL || process.env.RENDER_EXTERNAL_URL || '')
+    .trim()
+    .replace(/\/+$/, '');
+  if (IS_PROD && keepAliveBase && /^https?:\/\//i.test(keepAliveBase)) {
+    const pingIntervalMs = Math.max(60_000, Number(process.env.KEEP_ALIVE_INTERVAL_MS) || 780_000);
+    const timer = setInterval(() => {
+      fetch(`${keepAliveBase}/health`).catch(() => {});
+    }, pingIntervalMs);
+    timer.unref?.();
   }
 
   console.log(`\n  BladeFight Colyseus v0.18 + Express server ready:`);
