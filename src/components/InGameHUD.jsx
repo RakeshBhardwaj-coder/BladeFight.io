@@ -1,6 +1,21 @@
-import { Clock, Crown, Flame, Pause, Play, Shield, Skull, Swords, Volume2, VolumeX, LogOut, UserPlus, Users, Zap } from 'lucide-react';
+import {
+  Clock,
+  Flame,
+  LogOut,
+  Magnet,
+  Pause,
+  Play,
+  Shield,
+  Skull,
+  Swords,
+  UserPlus,
+  Volume2,
+  VolumeX,
+  Zap,
+} from 'lucide-react';
 import { GoldCoinIcon } from './CoinUI.jsx';
 import {
+  ARENA_RADIUS,
   CHARACTERS,
   FINAL_SHOWDOWN_REMAINING_SECONDS,
   MATCH_DURATION_SECONDS,
@@ -15,9 +30,130 @@ function formatTime(sec) {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+function ArenaMinimap({ hud, isShrinking }) {
+  const arenaR = Math.max(400, hud?.arenaRadius || ARENA_RADIUS);
+  const safeR = Math.max(0, Math.min(arenaR, hud?.safeRadius ?? arenaR));
+  const local = hud?.minimap?.local;
+  const dots = Array.isArray(hud?.minimap?.dots) ? hud.minimap.dots : [];
+  const enemyCount = hud?.enemyCount ?? dots.filter((d) => d.kind !== 'friend').length;
+  const friendCount = hud?.friendCount ?? dots.filter((d) => d.kind === 'friend').length;
+
+  // Map world coordinates [-arenaR, arenaR] to SVG circle center (50, 50), radius 44
+  const mapR = 44;
+  const toSvg = (v) => 50 + (Math.max(-arenaR, Math.min(arenaR, v || 0)) / arenaR) * mapR;
+  const safeSvgR = (safeR / arenaR) * mapR;
+
+  return (
+    <div className="cartoon-card rounded-2xl p-1.5 sm:p-2 [@media(max-height:520px)]:p-1 flex flex-col items-center gap-1 select-none pointer-events-none">
+      <div className="relative w-[84px] h-[84px] sm:w-[104px] sm:h-[104px] md:w-[116px] md:h-[116px] [@media(max-height:520px)]:w-[74px] [@media(max-height:520px)]:h-[74px]">
+        <svg viewBox="0 0 100 100" className="w-full h-full overflow-visible">
+          <defs>
+            <radialGradient id="bfMinimapBg" cx="50%" cy="50%" r="50%">
+              <stop offset="0%" stopColor="#142238" stopOpacity="0.96" />
+              <stop offset="100%" stopColor="#09101C" stopOpacity="0.98" />
+            </radialGradient>
+            <clipPath id="bfMinimapClip">
+              <circle cx="50" cy="50" r={mapR} />
+            </clipPath>
+          </defs>
+
+          {/* Outer radar bezel */}
+          <circle cx="50" cy="50" r="47.5" fill="#0B111E" stroke="#1E2D47" strokeWidth="2.4" />
+          <circle cx="50" cy="50" r={mapR} fill="url(#bfMinimapBg)" stroke="rgba(148,163,184,0.28)" strokeWidth="1.2" />
+
+          {/* Subtle radar crosshairs and inner range ring */}
+          <g clipPath="url(#bfMinimapClip)">
+            <circle cx="50" cy="50" r={mapR * 0.5} fill="none" stroke="rgba(148,163,184,0.12)" strokeWidth="0.8" />
+            <line x1="50" y1="6" x2="50" y2="94" stroke="rgba(148,163,184,0.1)" strokeWidth="0.8" />
+            <line x1="6" y1="50" x2="94" y2="50" stroke="rgba(148,163,184,0.1)" strokeWidth="0.8" />
+
+            {/* Shrinking safe zone circle */}
+            {safeSvgR < mapR - 0.6 && (
+              <circle
+                cx="50"
+                cy="50"
+                r={safeSvgR}
+                fill="none"
+                stroke={isShrinking ? '#FB7185' : '#FBBF24'}
+                strokeWidth="1.5"
+                strokeDasharray="3 2"
+                strokeOpacity="0.85"
+              />
+            )}
+
+            {/* Attackable enemies (yellow/amber), Stronger/Unbeatable threats (red), Friends (green) */}
+            {dots.map((d, idx) => {
+              const cx = toSvg(d.x);
+              const cy = toSvg(d.y);
+              if (d.kind === 'friend') {
+                return (
+                  <g key={`f_${idx}`}>
+                    <circle cx={cx} cy={cy} r="4.6" fill="#22C55E" fillOpacity="0.28" />
+                    <circle cx={cx} cy={cy} r="2.7" fill="#4ADE80" stroke="#052E16" strokeWidth="0.8" />
+                  </g>
+                );
+              }
+              if (d.kind === 'danger') {
+                const rad = d.isBoss ? 3.5 : d.isKing ? 3.1 : 2.5;
+                return (
+                  <g key={`d_${idx}`}>
+                    {(d.isBoss || d.isKing) && <circle cx={cx} cy={cy} r={rad + 2.2} fill="#EF4444" fillOpacity="0.3" />}
+                    <circle cx={cx} cy={cy} r={rad} fill="#EF4444" stroke="#450A0A" strokeWidth="0.8" />
+                  </g>
+                );
+              }
+              return (
+                <circle
+                  key={`e_${idx}`}
+                  cx={cx}
+                  cy={cy}
+                  r="2.2"
+                  fill="#FACC15"
+                  stroke="#422006"
+                  strokeWidth="0.7"
+                />
+              );
+            })}
+
+            {/* Local player marker */}
+            {local?.alive && (
+              <g>
+                <circle cx={toSvg(local.x)} cy={toSvg(local.y)} r="5.2" fill="#38BDF8" fillOpacity="0.3" />
+                <circle
+                  cx={toSvg(local.x)}
+                  cy={toSvg(local.y)}
+                  r="2.9"
+                  fill="#FFFFFF"
+                  stroke="#0284C7"
+                  strokeWidth="1.1"
+                />
+              </g>
+            )}
+          </g>
+        </svg>
+      </div>
+
+      {/* Compact dot-count legend strip */}
+      <div className="flex items-center justify-center gap-2 text-[9.5px] sm:text-[10px] font-extrabold leading-none px-1">
+        <span className="flex items-center gap-1 text-slate-200 font-mono-num">
+          <span className="w-2 h-2 rounded-full bg-[#EF4444] inline-block" />
+          <span>{enemyCount}</span>
+        </span>
+        {friendCount > 0 && (
+          <span className="flex items-center gap-1 text-[#4ADE80] font-mono-num">
+            <span className="w-2 h-2 rounded-full bg-[#22C55E] inline-block" />
+            <span>{friendCount}</span>
+          </span>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export default function InGameHUD({
   hud,
-  killFeed,
+  profile,
+  customFacePreview,
   killConfirm,
   killerSpotlight,
   banner,
@@ -32,17 +168,26 @@ export default function InGameHUD({
   onLeaveMatch,
   respawnCountdown = null,
 }) {
-  const xpPct = Math.max(0, Math.min(100, ((hud?.xp || 0) / Math.max(1, hud?.xpToNext || 1)) * 100));
+  const currentXp = Math.max(0, Math.floor(hud?.xp || 0));
+  const xpToNext = Math.max(1, Math.floor(hud?.xpToNext || 1));
+  const xpNeeded = Math.max(0, xpToNext - currentXp);
+  const xpPct = Math.max(0, Math.min(100, (currentXp / xpToNext) * 100));
+  const level = Math.max(1, Math.floor(hud?.level ?? 1));
+
   const swordCount = Math.max(0, hud?.swordCount ?? 2);
   const lowBlades = swordCount <= 1;
   const remainingSec = hud?.remainingTime ?? Math.max(0, MATCH_DURATION_SECONDS - (hud?.matchTime || 0));
   const isFinalShowdown = remainingSec <= FINAL_SHOWDOWN_REMAINING_SECONDS;
   const isShrinking = remainingSec <= ZONE_SHRINK_AT_REMAINING_SECONDS;
   const shrinkInSec = Math.max(0, remainingSec - ZONE_SHRINK_AT_REMAINING_SECONDS);
-  const aliveCount = hud?.aliveCount ?? (Array.isArray(hud?.players) ? hud.players.filter((p) => p.alive).length : 0);
+  const aliveCount = hud?.aliveCount ?? 0;
   const nitroVal = Math.max(0, Math.min(100, hud?.nitro ?? 100));
   const isBoosting = Boolean(hud?.boosting);
   const vfxTheme = resolvePlayerColorTheme(hud?.characterId, hud?.colorTheme);
+
+  const playerDisplayName = String(profile?.username || hud?.playerName || 'Warrior').trim() || 'Warrior';
+  const playerFaceUrl =
+    customFacePreview || getCharacterFacePreviewUrl(hud?.characterId || profile?.characterId || 'crimson_knight');
 
   const outsideZoneRemaining = Math.max(0, hud?.outsideZoneRemaining ?? 0);
   const outsideZoneElapsed = Math.max(0, hud?.outsideZoneTimer ?? 0);
@@ -50,50 +195,97 @@ export default function InGameHUD({
   const spawnProtectRemaining = Math.max(0, hud?.spawnProtectTimer ?? 0);
   const isSpawnProtected = Boolean(hud?.alive && spawnProtectRemaining > 0.05);
 
+  const hasShield = (hud?.shieldCount ?? 0) > 0 && (hud?.shieldTimer ?? 0) > 0;
+  const hasSpeed = (hud?.speedBoostTimer ?? 0) > 0;
+  const hasMagnet = (hud?.magnetTimer ?? 0) > 0;
+  const hasAnyBuff = hasShield || hasSpeed || hasMagnet;
+
   return (
     <div className="pointer-events-none fixed inset-0 z-30 isolate flex flex-col justify-between p-2 sm:p-3 md:p-4 [@media(max-height:520px)]:p-1.5">
-      {/* Top HUD Bar: Non-overlapping 3-zone responsive layout */}
+      {/* Top HUD Bar: 3-zone responsive layout */}
       <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-start gap-1.5 sm:gap-2.5 md:gap-3 w-full">
-        {/* Top-left: Blades & Compact Mobile Kills/Coins */}
-        <div className="flex flex-col gap-1.5 justify-self-start">
+        {/* Top-left: Player Face, Name, Level Progress & Combined Nitro Meter */}
+        <div className="flex flex-col gap-1.5 justify-self-start max-w-[178px] sm:max-w-[218px] md:max-w-[244px] [@media(max-height:520px)]:max-w-[168px] w-full">
           <div
-            className={`cartoon-card w-28 sm:w-32 md:w-40 lg:w-44 [@media(max-height:520px)]:w-24 rounded-2xl p-2 sm:p-2 md:p-2.5 [@media(max-height:520px)]:p-1.5 ${
+            className={`cartoon-card w-full rounded-2xl p-2 sm:p-2.5 [@media(max-height:520px)]:p-1.5 flex flex-col gap-1.5 ${
               lowBlades ? '!bg-[#4C2217]' : ''
             }`}
           >
-            <div className="flex items-center justify-between text-xs mb-1">
-              <span className="font-bold flex items-center gap-1 text-[#FFD426] comic-stroke-sm">
-                <Swords className="w-4 h-4 shrink-0" />
-                <span className="font-display font-bold text-sm sm:text-sm md:text-base [@media(max-height:520px)]:text-xs">{swordCount}</span>
-              </span>
-              <span className={`text-[10px] font-extrabold uppercase tracking-wide ${lowBlades ? 'text-rose-300' : 'text-slate-300'}`}>
-                {lowBlades ? 'Low!' : 'Blades'}
-              </span>
+            {/* Row 1: Player Face + Name + Blades & Kills */}
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="relative shrink-0">
+                <img
+                  src={playerFaceUrl}
+                  alt={playerDisplayName}
+                  className="w-9 h-9 sm:w-11 sm:h-11 [@media(max-height:520px)]:w-8 [@media(max-height:520px)]:h-8 rounded-full object-cover border-[2.5px] border-[#101521] bg-[#141C2E] shadow-[0_2px_0_#090D16]"
+                />
+                <span className="absolute -bottom-1 -right-1 px-1 py-[1px] rounded-md bg-[#101521] border border-[#38BDF8]/80 text-[8.5px] sm:text-[9.5px] font-black text-[#38BDF8] font-mono-num leading-none">
+                  Lv.{level}
+                </span>
+              </div>
+
+              <div className="min-w-0 flex-1 flex flex-col gap-0.5">
+                <div className="text-[11px] sm:text-xs font-extrabold text-[#FFFDF7] truncate leading-tight">
+                  {playerDisplayName}
+                </div>
+                <div className="flex items-center gap-2 text-[10px] sm:text-[11px] font-extrabold leading-none">
+                  <span className={`flex items-center gap-0.5 font-mono-num ${lowBlades ? 'text-rose-300' : 'text-[#FFD426]'}`}>
+                    <Swords className="w-3 h-3 shrink-0" />
+                    <span>{swordCount}</span>
+                  </span>
+                  <span className="flex items-center gap-0.5 text-rose-300 font-mono-num">
+                    <Skull className="w-3 h-3 shrink-0" />
+                    <span>{hud?.kills ?? 0}</span>
+                  </span>
+                </div>
+              </div>
             </div>
-            <div className="cartoon-well h-1.5 sm:h-2 w-full rounded-full overflow-hidden">
-              <div
-                className="h-full bg-gradient-to-r from-[#FF9F1C] to-[#FFD426] transition-[width] duration-150"
-                style={{ width: `${xpPct}%` }}
-              />
+
+            {/* Row 2: Level Progress Bar (shows how much XP is needed for next level) */}
+            <div className="flex flex-col gap-0.5">
+              <div className="flex items-center justify-between text-[9px] sm:text-[10px] font-extrabold leading-none text-slate-200">
+                <span className="uppercase tracking-wide text-[#FFD426]">Next Lv.{level + 1}</span>
+                <span className="font-mono-num text-slate-300">{xpNeeded} XP left</span>
+              </div>
+              <div className="cartoon-well h-1.5 sm:h-2 w-full rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-r from-[#FF9F1C] to-[#FFD426] transition-[width] duration-150"
+                  style={{ width: `${xpPct}%` }}
+                />
+              </div>
+            </div>
+
+            {/* Row 3: Attached / Combined Nitro Meter */}
+            <div className="flex flex-col gap-0.5 pt-0.5 border-t border-white/10">
+              <div className="flex items-center justify-between text-[9px] sm:text-[10px] font-extrabold leading-none">
+                <span
+                  className="flex items-center gap-1 uppercase tracking-wide"
+                  style={{ color: isBoosting ? vfxTheme.brightCss : '#38BDF8' }}
+                >
+                  <Flame className="w-3 h-3 shrink-0" />
+                  <span>Nitro</span>
+                </span>
+                <span className="font-mono-num text-[#FFFDF7]">{nitroVal}%</span>
+              </div>
+              <div className="cartoon-well h-1.5 sm:h-2 w-full rounded-full overflow-hidden">
+                <div
+                  className="h-full transition-[width] duration-75"
+                  style={{
+                    width: `${nitroVal}%`,
+                    background:
+                      nitroVal > 25 || isBoosting
+                        ? `linear-gradient(90deg, ${vfxTheme.cssHex}, ${vfxTheme.brightCss})`
+                        : '#EF4444',
+                  }}
+                />
+              </div>
             </div>
           </div>
 
-          {/* Mobile Compact Kills & Coins (shown below Blades on < sm screens) */}
-          <div className="cartoon-card flex sm:hidden items-center justify-between gap-2 w-28 rounded-xl px-2.5 py-1 text-[11px] font-extrabold">
-            <span className="flex items-center gap-1 text-[#FFFDF7] font-mono-num">
-              <Skull className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-              <span>{hud?.kills ?? 0}</span>
-            </span>
-            <span className="flex items-center gap-1 text-[#FEF08A] font-mono-num">
-              <GoldCoinIcon className="w-3.5 h-3.5 shrink-0" />
-              <span>{(hud?.coins ?? 0).toLocaleString()}</span>
-            </span>
-          </div>
-
-          {/* Active Buffs (Compact) */}
-          {(((hud?.shieldCount ?? 0) > 0 && (hud?.shieldTimer ?? 0) > 0) || (hud?.speedBoostTimer ?? 0) > 0) && (
-            <div className="cartoon-card w-28 sm:w-32 md:w-40 lg:w-44 [@media(max-height:520px)]:w-28 rounded-2xl p-1.5 sm:p-2 flex flex-col gap-1 text-[10px] sm:text-xs">
-              {(hud?.shieldCount ?? 0) > 0 && (hud?.shieldTimer ?? 0) > 0 && (
+          {/* Active Buffs (Shield, Speed, Magnet) */}
+          {hasAnyBuff && (
+            <div className="cartoon-card w-full rounded-2xl p-1.5 sm:p-2 flex flex-col gap-1 text-[10px] sm:text-xs">
+              {hasShield && (
                 <div className="flex items-center justify-between font-bold" style={{ color: vfxTheme.brightCss }}>
                   <span className="flex items-center gap-1">
                     <Shield className="w-3 h-3 sm:w-3.5 sm:h-3.5" style={{ color: vfxTheme.cssHex }} />
@@ -102,7 +294,7 @@ export default function InGameHUD({
                   <span className="font-mono-num">{(hud.shieldTimer || 0).toFixed(0)}s</span>
                 </div>
               )}
-              {(hud?.speedBoostTimer ?? 0) > 0 && (
+              {hasSpeed && (
                 <div className="flex items-center justify-between text-emerald-300 font-bold">
                   <span className="flex items-center gap-1">
                     <Zap className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
@@ -111,11 +303,20 @@ export default function InGameHUD({
                   <span className="font-mono-num">{(hud.speedBoostTimer || 0).toFixed(0)}s</span>
                 </div>
               )}
+              {hasMagnet && (
+                <div className="flex items-center justify-between text-sky-300 font-bold">
+                  <span className="flex items-center gap-1">
+                    <Magnet className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+                    <span>Magnet</span>
+                  </span>
+                  <span className="font-mono-num">{(hud.magnetTimer || 0).toFixed(0)}s</span>
+                </div>
+              )}
             </div>
           )}
         </div>
 
-        {/* Top-Center: Compact Cartoon Match Countdown Timer + Safe Zone / Spawn Shield */}
+        {/* Top-Center: Match Countdown Timer + Safe Zone / Spawn Shield */}
         <div className="flex flex-col items-center gap-1.5 justify-self-center">
           <div
             className={`cartoon-card rounded-2xl px-2.5 sm:px-3 md:px-4 py-1 sm:py-1.5 [@media(max-height:520px)]:px-2.5 [@media(max-height:520px)]:py-1 flex items-center gap-1.5 sm:gap-2 md:gap-2.5 transition-colors ${
@@ -178,117 +379,66 @@ export default function InGameHUD({
           )}
         </div>
 
-        {/* Top-right: Kills, Coins, Friends, Mute, Pause */}
-        <div className="flex items-center gap-1 sm:gap-1.5 md:gap-2 pointer-events-auto justify-self-end">
-          <div className="cartoon-card hidden sm:flex [@media(max-height:520px)]:py-1 [@media(max-height:520px)]:px-2.5 items-center gap-2 md:gap-2.5 rounded-2xl px-2.5 md:px-3.5 py-1 md:py-1.5 text-xs font-extrabold">
-            <span className="flex items-center gap-1 text-[#FFFDF7] font-mono-num">
-              <Skull className="w-3.5 h-3.5 md:w-4 md:h-4 text-rose-400" />
-              {hud?.kills ?? 0}
-            </span>
-            <span className="text-slate-600">|</span>
-            <span className="flex items-center gap-1 md:gap-1.5 text-[#FEF08A] font-display font-bold text-xs md:text-sm comic-stroke-sm">
-              <GoldCoinIcon className="w-4 h-4 md:w-5 md:h-5" />
-              <span>{(hud?.coins ?? 0).toLocaleString()}</span>
-            </span>
-          </div>
+        {/* Top-right: Controls + Minimap + Score & Coins Collected */}
+        <div className="flex flex-col items-end gap-1.5 justify-self-end">
+          <div className="flex items-center gap-1 sm:gap-1.5 md:gap-2 pointer-events-auto">
+            {canInvite && (
+              <button
+                type="button"
+                onClick={onOpenRoomModal || onCopyInvite}
+                aria-label="Room & Invite"
+                className="cartoon-btn-sm h-8 sm:h-9 md:h-10 [@media(max-height:520px)]:h-8 px-2 sm:px-2.5 md:px-3 rounded-xl sm:rounded-2xl bg-gradient-to-b from-[#34D399] to-[#10B981] text-[#072617] flex items-center gap-1 text-[11px] sm:text-xs font-black cursor-pointer shadow-[0_2px_0_#064e3b]"
+              >
+                <UserPlus className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#072617] shrink-0" />
+                <span className="inline whitespace-nowrap">
+                  {hud?.roomCode ? hud.roomCode : 'Invite'}
+                </span>
+              </button>
+            )}
 
-          {canInvite && (
             <button
               type="button"
-              onClick={onOpenRoomModal || onCopyInvite}
-              aria-label="Room & Invite"
-              className="cartoon-btn-sm h-9 md:h-10 [@media(max-height:520px)]:h-8 px-2.5 md:px-3 [@media(max-height:520px)]:px-2 rounded-xl sm:rounded-2xl bg-gradient-to-b from-[#34D399] to-[#10B981] text-[#072617] flex items-center gap-1.5 text-xs font-black cursor-pointer shadow-[0_2px_0_#064e3b]"
+              onClick={onToggleMute}
+              aria-label="Toggle Sound"
+              className="cartoon-btn-sm w-8 h-8 sm:w-9 sm:h-9 md:w-10 md:h-10 [@media(max-height:520px)]:w-8 [@media(max-height:520px)]:h-8 rounded-xl sm:rounded-2xl bg-[#253352] hover:bg-[#31446D] flex items-center justify-center text-[#FFFDF7] cursor-pointer"
             >
-              <UserPlus className="w-4 h-4 text-[#072617] shrink-0" />
-              <span className="inline whitespace-nowrap">
-                {hud?.roomCode ? `Room: ${hud.roomCode}` : 'Invite Friends'}
-              </span>
+              {muted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4 text-[#FF8A1E]" />}
             </button>
-          )}
 
-          <button
-            type="button"
-            onClick={onToggleMute}
-            aria-label="Toggle Sound"
-            className="cartoon-btn-sm w-9 h-9 md:w-10 md:h-10 [@media(max-height:520px)]:w-8 [@media(max-height:520px)]:h-8 rounded-xl sm:rounded-2xl bg-[#253352] hover:bg-[#31446D] flex items-center justify-center text-[#FFFDF7] cursor-pointer"
-          >
-            {muted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4 text-[#FF8A1E]" />}
-          </button>
+            <button
+              type="button"
+              onClick={onTogglePause}
+              aria-label="Pause"
+              className="cartoon-btn-sm w-8 h-8 sm:w-9 sm:h-9 md:w-10 md:h-10 [@media(max-height:520px)]:w-8 [@media(max-height:520px)]:h-8 rounded-xl sm:rounded-2xl bg-[#253352] hover:bg-[#31446D] flex items-center justify-center text-[#FFFDF7] cursor-pointer"
+            >
+              <Pause className="w-4 h-4" />
+            </button>
+          </div>
 
-          <button
-            type="button"
-            onClick={onTogglePause}
-            aria-label="Pause"
-            className="cartoon-btn-sm w-9 h-9 md:w-10 md:h-10 [@media(max-height:520px)]:w-8 [@media(max-height:520px)]:h-8 rounded-xl sm:rounded-2xl bg-[#253352] hover:bg-[#31446D] flex items-center justify-center text-[#FFFDF7] cursor-pointer"
-          >
-            <Pause className="w-4 h-4" />
-          </button>
+          {/* Minimap Radar */}
+          <ArenaMinimap hud={hud} isShrinking={isShrinking} />
+
+          {/* Score & Coins Collected right underneath the minimap */}
+          <div className="cartoon-card rounded-2xl px-2.5 sm:px-3 py-1.5 [@media(max-height:520px)]:py-1 flex flex-col gap-0.5 min-w-[96px] sm:min-w-[116px] md:min-w-[128px] pointer-events-none select-none">
+            <div className="flex items-center justify-between gap-2 text-[10px] sm:text-[11px] font-extrabold">
+              <span className="uppercase tracking-wider text-slate-300">Score</span>
+              <span className="font-mono-num text-[#FFFDF7] font-black">{(hud?.score ?? 0).toLocaleString()}</span>
+            </div>
+            <div className="flex items-center justify-between gap-2 text-[10px] sm:text-[11px] font-extrabold">
+              <span className="flex items-center gap-1 text-[#FEF08A]">
+                <GoldCoinIcon className="w-3.5 h-3.5 shrink-0" />
+                <span className="uppercase tracking-wider">Coins</span>
+              </span>
+              <span className="font-mono-num text-[#FEF08A] font-black">{(hud?.coins ?? 0).toLocaleString()}</span>
+            </div>
+          </div>
         </div>
       </div>
 
-      {/* Right side live Kills leaderboard: crisp & friend-aware */}
-      <div className="fixed right-2 sm:right-3 md:right-4 [@media(max-height:520px)]:right-2 top-12 sm:top-14 md:top-16 [@media(max-height:520px)]:top-11 flex flex-col items-end pointer-events-none select-none z-20">
-        {Array.isArray(hud?.players) && hud.players.length > 0 && (() => {
-          const topList = hud.players.slice(0, 8);
-          const extraFriends = hud.players.slice(8).filter((p) => !p.isBot || p.isLocal);
-          const visibleRows = [...topList.slice(0, Math.max(0, 8 - extraFriends.length)), ...extraFriends].slice(0, 8);
-          return (
-            <div className="bg-[#0B0F17]/55 sm:bg-[#0B0F17]/60 border border-slate-700/50 rounded-xl px-2 py-1.5 sm:p-2 flex flex-col gap-0.5 w-36 sm:w-44 md:w-52 [@media(max-height:520px)]:w-36 [@media(max-height:520px)]:p-1.5 backdrop-blur-[2px]">
-              <div className="flex items-center justify-between text-[10.5px] sm:text-xs font-extrabold text-slate-100 border-b border-slate-700/50 pb-0.5 px-0.5 drop-shadow-[0_1px_1px_rgba(0,0,0,0.95)]">
-                <span className="flex items-center gap-1 uppercase tracking-wider text-rose-300">
-                  <Skull className="w-3.5 h-3.5" />
-                  <span>Kills</span>
-                </span>
-                <span className="font-mono-num text-[11px] sm:text-xs font-black text-[#FFD426]">
-                  {hud.players[0]?.kills ?? 0}
-                </span>
-              </div>
-              <div className="flex flex-col gap-[2px] max-h-36 sm:max-h-[min(12.5rem,36dvh)] [@media(max-height:520px)]:max-h-[calc(100dvh-165px)] overflow-hidden">
-                {visibleRows.map((pl) => {
-                  const idx = hud.players.indexOf(pl);
-                  const isYou = Boolean(pl.isLocal);
-                  const isFriend = !isYou && !pl.isBot;
-                  const rankTone =
-                    idx === 0
-                      ? 'text-[#FFD426]'
-                      : idx === 1
-                      ? 'text-slate-100'
-                      : idx === 2
-                      ? 'text-amber-300'
-                      : 'text-slate-200';
-                  return (
-                    <div
-                      key={pl.id}
-                      className={`flex items-center justify-between gap-1.5 text-[10px] sm:text-[11px] [@media(max-height:520px)]:text-[9.5px] font-sans font-bold leading-tight px-1.5 py-[2px] rounded drop-shadow-[0_1px_1px_rgba(0,0,0,0.95)] ${
-                        isYou
-                          ? 'bg-amber-400/20 text-[#FDE047] font-extrabold'
-                          : isFriend
-                          ? 'bg-emerald-500/20 text-[#34D399] font-extrabold'
-                          : rankTone
-                      }`}
-                    >
-                      <span className="truncate min-w-0 flex-1">
-                        {idx + 1}. {isYou ? `${pl.name || 'You'}` : pl.name}
-                      </span>
-                      <span className="font-mono-num text-[9px] sm:text-[10px] font-extrabold text-[#38BDF8] shrink-0">
-                        Lv.{pl.accountLevel ?? 1}
-                      </span>
-                      <span className="font-mono-num font-black text-[#FFFDF7] shrink-0 min-w-[14px] text-right">
-                        {pl.kills ?? 0}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          );
-        })()}
-      </div>
-
-      {/* Kill Confirmation & Banners (Cartoon Pop Just Below Timer) */}
+      {/* Kill Confirmation & Banners (no enemy names) */}
       {killConfirm && !isOutsideZone && (
         <div
-          key={killConfirm.key || killConfirm.victimName}
+          key={killConfirm.key || killConfirm.title}
           className="pointer-events-none fixed top-14 sm:top-16 [@media(max-height:520px)]:top-10 left-1/2 z-40 animate-kill-pop cartoon-card !bg-[#2A1D3D] rounded-2xl px-4 py-2 [@media(max-height:520px)]:px-3 [@media(max-height:520px)]:py-1 flex items-center gap-2.5 max-w-[90vw]"
         >
           <Skull className="w-4 h-4 text-[#FFD426] shrink-0" />
@@ -297,13 +447,8 @@ export default function InGameHUD({
               {killConfirm.title}
             </div>
             <div className="text-[11px] [@media(max-height:520px)]:text-[10px] text-slate-200 font-bold">
-              Eliminated <span className="text-[#FFFDF7] font-extrabold">{killConfirm.victimName}</span> · <span className="text-[#FFD426] font-mono-num font-extrabold">+{killConfirm.rewardScore}</span>
+              Elimination · <span className="text-[#FFD426] font-mono-num font-extrabold">+{killConfirm.rewardScore}</span>
             </div>
-            {killConfirm.taunt && (
-              <div className="text-[11px] [@media(max-height:520px)]:text-[10px] text-[#FFD426] font-extrabold truncate">
-                "{killConfirm.taunt}"
-              </div>
-            )}
           </div>
         </div>
       )}
@@ -334,7 +479,7 @@ export default function InGameHUD({
         </div>
       )}
 
-      {/* Bottom Center: 2-Second Killer Spotlight ("under who killed") before Game Over UI opens */}
+      {/* Bottom Center: 2-Second Elimination Spotlight before Game Over UI opens */}
       {killerSpotlight && (() => {
         const killerChar = CHARACTERS.find((c) => c.id === killerSpotlight.killerCharacterId) || CHARACTERS[0];
         return (
@@ -342,13 +487,13 @@ export default function InGameHUD({
             <div className="flex items-center gap-3">
               <img
                 src={killerChar.portrait || getCharacterFacePreviewUrl(killerChar.id)}
-                alt={killerChar.name}
+                alt="Rival"
                 referrerPolicy="no-referrer"
                 className="w-12 h-12 rounded-full object-cover border-[2.5px] border-[#101521] bg-[#141C2E] shadow-[0_2px_0_#0A0E17] shrink-0"
               />
               <div className="min-w-0 flex-1 text-left">
-                <div className="font-sans font-bold text-base text-[#FFFDF7] truncate">
-                  {killerSpotlight.killerName || 'Blade Rival'}
+                <div className="font-display font-bold text-base text-[#FFFDF7] truncate">
+                  Eliminated!
                 </div>
                 {killerSpotlight.deathMessage && (
                   <div className="text-[11px] text-[#FFD426] font-semibold truncate">
@@ -358,14 +503,14 @@ export default function InGameHUD({
               </div>
             </div>
             <div className="cartoon-well mt-2.5 h-2 w-full rounded-full overflow-hidden">
-              <div key={killerSpotlight.key || killerSpotlight.killerName} className="h-full bg-gradient-to-r from-[#FB7185] to-[#FFD426] animate-killer-bar" />
+              <div key={killerSpotlight.key || 'killer'} className="h-full bg-gradient-to-r from-[#FB7185] to-[#FFD426] animate-killer-bar" />
             </div>
           </div>
         );
       })()}
 
-      {/* Bottom Left: Left-Hand Transparent Nitro Boost Button (Thumb-Positioned, safe-area aware) */}
-      <div className="pointer-events-auto fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] left-5 sm:bottom-7 sm:left-7 md:bottom-8 md:left-8 [@media(max-height:560px)]:bottom-4 [@media(max-height:560px)]:left-6 z-30 select-none touch-none flex flex-col items-center gap-1.5 [@media(max-height:560px)]:gap-1">
+      {/* Bottom Left: Nitro Boost Button (data-nitro-btn="true" keeps bottom-right joystick aligned) */}
+      <div className="pointer-events-auto fixed bottom-[max(1.25rem,env(safe-area-inset-bottom))] left-5 sm:bottom-7 sm:left-7 md:bottom-8 md:left-8 [@media(max-height:560px)]:bottom-4 [@media(max-height:560px)]:left-6 z-30 select-none touch-none flex flex-col items-center">
         <button
           type="button"
           data-nitro-btn="true"
@@ -402,13 +547,13 @@ export default function InGameHUD({
             backgroundColor: isBoosting
               ? vfxTheme.glowRgba
               : nitroVal > 15
-              ? 'rgba(255,255,255,0.04)'
-              : 'rgba(255,255,255,0.02)',
-            borderColor: isBoosting ? vfxTheme.brightCss : nitroVal > 15 ? vfxTheme.cssHex : 'rgba(255,255,255,0.15)',
+              ? 'rgba(11,15,23,0.42)'
+              : 'rgba(11,15,23,0.22)',
+            borderColor: isBoosting ? vfxTheme.brightCss : nitroVal > 15 ? vfxTheme.cssHex : 'rgba(255,255,255,0.18)',
             boxShadow: isBoosting ? `0 0 22px ${vfxTheme.glowRgba}` : 'none',
           }}
-          className={`relative group touch-none w-[68px] h-[68px] sm:w-[74px] sm:h-[74px] md:w-[82px] md:h-[82px] [@media(max-height:560px)]:w-[64px] [@media(max-height:560px)]:h-[64px] rounded-full flex flex-col items-center justify-center border transition-all transform active:scale-95 cursor-pointer ${
-            isBoosting ? 'border-2 scale-105' : nitroVal > 15 ? '' : 'opacity-40'
+          className={`relative group touch-none w-[70px] h-[70px] sm:w-[76px] sm:h-[76px] md:w-[84px] md:h-[84px] [@media(max-height:560px)]:w-[64px] [@media(max-height:560px)]:h-[64px] rounded-full flex flex-col items-center justify-center border-2 transition-all transform active:scale-95 cursor-pointer ${
+            isBoosting ? 'scale-105' : nitroVal > 15 ? '' : 'opacity-45'
           }`}
         >
           {/* Circular SVG Stamina Meter Ring */}
@@ -419,7 +564,7 @@ export default function InGameHUD({
               r="32"
               fill="none"
               stroke="rgba(255,255,255,0.14)"
-              strokeWidth="3"
+              strokeWidth="3.2"
             />
             <circle
               cx="36"
@@ -427,7 +572,7 @@ export default function InGameHUD({
               r="32"
               fill="none"
               stroke={isBoosting ? vfxTheme.brightCss : nitroVal > 25 ? vfxTheme.cssHex : 'rgba(239,68,68,0.85)'}
-              strokeWidth="3"
+              strokeWidth="3.2"
               strokeDasharray={201.06}
               strokeDashoffset={201.06 * (1 - nitroVal / 100)}
               strokeLinecap="round"
@@ -443,7 +588,7 @@ export default function InGameHUD({
           />
           <span
             className={`text-[10px] [@media(max-height:560px)]:text-[9px] font-black tracking-wider uppercase font-display leading-tight ${
-              isBoosting ? 'text-white' : 'text-white/75'
+              isBoosting ? 'text-white' : 'text-white/80'
             }`}
           >
             NITRO
@@ -452,20 +597,6 @@ export default function InGameHUD({
             SPACE
           </span>
         </button>
-
-        {/* Transparent Linear Mini Stamina Meter */}
-        <div className="w-16 sm:w-[72px] [@media(max-height:560px)]:w-14 bg-white/10 border border-white/15 rounded-full h-1.5 overflow-hidden flex">
-          <div
-            className="h-full transition-[width] duration-75"
-            style={{
-              width: `${nitroVal}%`,
-              background:
-                nitroVal > 30 || isBoosting
-                  ? `linear-gradient(90deg, ${vfxTheme.cssHex}, ${vfxTheme.brightCss})`
-                  : '#ef4444',
-            }}
-          />
-        </div>
       </div>
 
       {/* Pause Menu Modal */}

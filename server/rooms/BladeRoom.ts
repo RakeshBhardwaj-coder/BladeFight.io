@@ -1,4 +1,4 @@
-import { Room, type Client, type StepContext } from 'colyseus';
+import { Room, matchMaker, type Client, type StepContext } from 'colyseus';
 import type { Rewind } from '@colyseus/core';
 import {
   ARENA_MAPS,
@@ -115,6 +115,7 @@ export class BladeRoom extends Room<{
   metadata: BladeRoomMetadata;
 }> {
   inputs = this.defineInput(PlayerInput);
+  seatReservationTimeout = 45;
   private rewind!: Rewind;
   private fighterMeta = new Map<string, FighterMeta>();
   private enemyMeta = new Map<string, { hitCooldowns: Map<string, number>; dirX: number; dirY: number; retargetTimer: number }>();
@@ -131,7 +132,12 @@ export class BladeRoom extends Room<{
 
   async onCreate(options: Record<string, any> = {}) {
     const requestedCode = normalizeRoomCode(options.roomCode || options.room);
-    const roomCode = requestedCode.length === 6 ? requestedCode : generateRoomCode(6);
+    let roomCode = requestedCode.length === 6 && !matchMaker.getLocalRoomById(requestedCode)
+      ? requestedCode
+      : generateRoomCode(6);
+    while (matchMaker.getLocalRoomById(roomCode)) {
+      roomCode = generateRoomCode(6);
+    }
     const mapId = resolveMapId(options.mapId || options.map);
     const mode = String(options.mode || 'battle_arena');
     const isPrivate = Boolean(options.isPrivate);
@@ -140,6 +146,7 @@ export class BladeRoom extends Room<{
 
     // Use the clean 6-character code as the roomId so joinById(roomCode) works directly!
     this.roomId = roomCode;
+    this.seatReservationTimeout = 45;
     this.maxClients = maxPlayers;
     this.patchRate = 50; // 20Hz authoritative snapshots
     this.autoBatchMessages = true;
@@ -254,6 +261,23 @@ export class BladeRoom extends Room<{
 
     this.state.players.set(sid, player);
     await this.syncMatchmakingMetadata();
+  }
+
+  onDrop(client: Client, _code: number) {
+    try {
+      const reconnection = this.allowReconnection(client, 30);
+      reconnection?.catch?.(() => {});
+    } catch {
+      // Room may already be disposing
+    }
+  }
+
+  onReconnect(client: Client) {
+    const player = this.state.players.get(client.sessionId);
+    if (player) {
+      player.vx = 0;
+      player.vy = 0;
+    }
   }
 
   async onLeave(client: Client) {
@@ -463,15 +487,27 @@ export class BladeRoom extends Room<{
       orb.kind = kindOverride;
       orb.value = kindOverride === 'coin_large' ? 25 : 10;
     } else {
+      let shieldCount = 0;
+      let speedCount = 0;
+      let magnetCount = 0;
+      for (const existing of this.state.orbs.values()) {
+        if (existing.kind === 'shield') shieldCount += 1;
+        else if (existing.kind === 'speed_potion') speedCount += 1;
+        else if (existing.kind === 'magnet') magnetCount += 1;
+      }
+
       const roll = Math.random();
-      if (roll < 0.34) {
+      if (roll < 0.36) {
         orb.kind = 'sword';
         orb.value = 1;
-      } else if (roll < 0.4) {
+      } else if (roll < 0.385 && shieldCount < 5) {
         orb.kind = 'shield';
         orb.value = 1;
-      } else if (roll < 0.46) {
+      } else if (roll < 0.41 && speedCount < 5) {
         orb.kind = 'speed_potion';
+        orb.value = 1;
+      } else if (roll < 0.435 && magnetCount < 4) {
+        orb.kind = 'magnet';
         orb.value = 1;
       } else if (roll < 0.56) {
         orb.kind = 'coin_large';
@@ -550,6 +586,7 @@ export class BladeRoom extends Room<{
     p.shieldCount = 0;
     p.shieldTimer = 0;
     p.speedBoostTimer = 0;
+    p.magnetTimer = 0;
     p.swordCount = Math.max(2, loadout.startingSwords || 2);
     p.hp = p.swordCount;
     p.maxHp = p.swordCount;
@@ -590,6 +627,7 @@ export class BladeRoom extends Room<{
       if (p.invulnTimer > 0) p.invulnTimer = Math.fround(Math.max(0, p.invulnTimer - dt));
       if (p.spawnProtectTimer > 0) p.spawnProtectTimer = Math.fround(Math.max(0, p.spawnProtectTimer - dt));
       if (p.speedBoostTimer > 0) p.speedBoostTimer = Math.fround(Math.max(0, p.speedBoostTimer - dt));
+      if (p.magnetTimer > 0) p.magnetTimer = Math.fround(Math.max(0, p.magnetTimer - dt));
       if (p.shieldTimer > 0) {
         p.shieldTimer = Math.fround(Math.max(0, p.shieldTimer - dt));
         if (p.shieldTimer <= 0) p.shieldCount = 0;
@@ -654,8 +692,8 @@ export class BladeRoom extends Room<{
     // 3. Step AI Enemies / Bosses
     this.stepEnemies(dt);
 
-    // 4. Orb collection
-    this.stepOrbPickups();
+    // 4. Orb collection & magnet pull
+    this.stepOrbPickups(dt);
 
     // 5. Lag-Compensated Blade Combat & 120ms Blade Clash Evaluation
     this.stepCombat(nowMs);
@@ -837,11 +875,40 @@ export class BladeRoom extends Room<{
     }
   }
 
-  private stepOrbPickups() {
+  private stepOrbPickups(dt: number) {
     for (const [oid, orb] of this.state.orbs.entries()) {
+      // Magnet ONLY pulls nearby coins & swords when close, accelerating smoothly into the player
+      const isMagnetTarget = orb.kind === 'coin' || orb.kind === 'coin_large' || orb.kind === 'sword';
+      if (isMagnetTarget) {
+        let bestPlayer: PlayerStateType | null = null;
+        let bestDistSq = Infinity;
+        let bestPullR = 240;
+        for (const p of this.state.players.values()) {
+          if (!p.alive || (p.magnetTimer || 0) <= 0) continue;
+          const pullR = 240 * Math.max(1, p.scale || 1);
+          const dx = p.x - orb.x;
+          const dy = p.y - orb.y;
+          const dSq = dx * dx + dy * dy;
+          if (dSq < pullR * pullR && dSq < bestDistSq) {
+            bestDistSq = dSq;
+            bestPlayer = p;
+            bestPullR = pullR;
+          }
+        }
+        if (bestPlayer && bestDistSq > 1) {
+          const d = Math.sqrt(bestDistSq);
+          const closeness = Math.max(0, Math.min(1, 1 - d / bestPullR));
+          const pullSpeed = 480 + closeness * 560;
+          const step = Math.min(d, pullSpeed * dt);
+          orb.x = Math.fround(orb.x + ((bestPlayer.x - orb.x) / d) * step);
+          orb.y = Math.fround(orb.y + ((bestPlayer.y - orb.y) / d) * step);
+        }
+      }
+
       for (const [sid, p] of this.state.players.entries()) {
         if (!p.alive) continue;
-        const pickupR = 54 * Math.max(1, p.scale || 1);
+        const basePickup = isMagnetTarget && (p.magnetTimer || 0) > 0 ? 86 : 72;
+        const pickupR = basePickup * Math.max(1, p.scale || 1);
         const dx = orb.x - p.x;
         const dy = orb.y - p.y;
         if (dx * dx + dy * dy > pickupR * pickupR) continue;
@@ -858,12 +925,15 @@ export class BladeRoom extends Room<{
           }
           this.grantXp(p, 14, sid);
         } else if (orb.kind === 'shield') {
-          p.shieldCount = Math.min(3, p.shieldCount + 1);
-          p.shieldTimer = 7.0;
+          p.shieldCount = Math.min(2, p.shieldCount + 1);
+          p.shieldTimer = 6.0;
           this.fxQueue.push({ t: 'sfx', name: 'shieldPickup', playerId: sid });
         } else if (orb.kind === 'speed_potion') {
-          p.speedBoostTimer = 4.0;
+          p.speedBoostTimer = 4.5;
           this.fxQueue.push({ t: 'sfx', name: 'speedPotion', playerId: sid });
+        } else if (orb.kind === 'magnet') {
+          p.magnetTimer = 8.0;
+          this.fxQueue.push({ t: 'sfx', name: 'levelUp', playerId: sid });
         } else {
           const val = orb.value || 10;
           p.coins += val;

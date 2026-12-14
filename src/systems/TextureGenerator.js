@@ -5,7 +5,7 @@ import {
   CHARACTER_VFX_THEMES,
   SWORD_SKINS,
 } from '../data/gameConfig.js';
-import { drawCartoonSword } from './CartoonArt.js';
+import { drawCartoonSword, drawDefaultSmileyFace } from './CartoonArt.js';
 
 function hexCss(num, alpha = 1) {
   const hex = (num >>> 0).toString(16).padStart(6, '0');
@@ -546,6 +546,113 @@ export function generateGameTextures(scene) {
     ctx.restore();
   });
 
+  // Magnet Pickup (96x96 Iconic Cartoon Horseshoe Magnet with Magnetic Waves)
+  makeSmoothCanvas(scene, 'orb_magnet', 96, 96, (ctx) => {
+    const aura = ctx.createRadialGradient(48, 48, 8, 48, 48, 44);
+    aura.addColorStop(0, 'rgba(244, 63, 94, 0.42)');
+    aura.addColorStop(0.55, 'rgba(56, 189, 248, 0.22)');
+    aura.addColorStop(1, 'rgba(56, 189, 248, 0)');
+    ctx.fillStyle = aura;
+    ctx.beginPath();
+    ctx.arc(48, 48, 44, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.save();
+    ctx.translate(48, 50);
+    ctx.rotate(-0.28);
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+
+    // Electric cyan magnetic pull wave arcs above poles
+    ctx.strokeStyle = '#38BDF8';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(0, -18, 12, Math.PI * 1.15, Math.PI * 1.85);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(186, 230, 253, 0.85)';
+    ctx.lineWidth = 2.4;
+    ctx.beginPath();
+    ctx.arc(0, -23, 19, Math.PI * 1.18, Math.PI * 1.82);
+    ctx.stroke();
+
+    // U-shaped horseshoe magnet body
+    const drawUPath = () => {
+      ctx.beginPath();
+      ctx.moveTo(-20, -14);
+      ctx.lineTo(-20, 4);
+      ctx.arc(0, 4, 20, Math.PI, 0, true);
+      ctx.lineTo(20, -14);
+      ctx.lineTo(8, -14);
+      ctx.lineTo(8, 4);
+      ctx.arc(0, 4, 8, 0, Math.PI, false);
+      ctx.lineTo(-8, -14);
+      ctx.closePath();
+    };
+
+    const redGrad = ctx.createLinearGradient(-20, -14, 20, 24);
+    redGrad.addColorStop(0, '#FB7185');
+    redGrad.addColorStop(0.45, '#EF4444');
+    redGrad.addColorStop(1, '#B91C1C');
+    drawUPath();
+    ctx.fillStyle = redGrad;
+    ctx.fill();
+
+    // Metallic silver pole tips clipped cleanly to U-shape
+    ctx.save();
+    drawUPath();
+    ctx.clip();
+    const tipGrad = ctx.createLinearGradient(-22, -16, 22, -4);
+    tipGrad.addColorStop(0, '#F8FAFC');
+    tipGrad.addColorStop(0.5, '#CBD5E1');
+    tipGrad.addColorStop(1, '#94A3B8');
+    ctx.fillStyle = tipGrad;
+    ctx.fillRect(-24, -18, 48, 13);
+    ctx.strokeStyle = '#101521';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(-24, -5);
+    ctx.lineTo(24, -5);
+    ctx.stroke();
+    ctx.restore();
+
+    // Bold cartoon ink outline
+    drawUPath();
+    ctx.strokeStyle = '#101521';
+    ctx.lineWidth = 3.2;
+    ctx.stroke();
+
+    ctx.restore();
+  });
+
+  // Active Magnet Pull Aura (184x184)
+  makeSmoothCanvas(scene, 'fx_magnet_aura', 184, 184, (ctx) => {
+    const c = 92;
+    const grad = ctx.createRadialGradient(c, c, 28, c, c, 84);
+    grad.addColorStop(0, 'rgba(56, 189, 248, 0.03)');
+    grad.addColorStop(0.65, 'rgba(56, 189, 248, 0.16)');
+    grad.addColorStop(0.9, 'rgba(244, 63, 94, 0.34)');
+    grad.addColorStop(1, 'rgba(244, 63, 94, 0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(c, c, 84, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.save();
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.8)';
+    ctx.lineWidth = 3;
+    ctx.setLineDash([14, 12]);
+    ctx.beginPath();
+    ctx.arc(c, c, 70, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([8, 16]);
+    ctx.strokeStyle = 'rgba(251, 113, 133, 0.78)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(c, c, 54, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  });
+
   // Active Protective Defence Barrier Auras (184x184 per character color theme & unique shield geometry)
   const drawThemedShieldRing = (texKey, theme) => {
     makeSmoothCanvas(scene, texKey, 184, 184, (ctx) => {
@@ -768,56 +875,7 @@ export function generateGameTextures(scene) {
     }
 
     makeSmoothCanvas(scene, `char_${ch.id}`, 128, 128, (ctx) => {
-      ctx.scale(2, 2);
-      // Shadow
-      ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
-      ctx.beginPath();
-      ctx.ellipse(32, 42, 21, 13, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      ctx.strokeStyle = '#090d16';
-      ctx.lineWidth = 2.5;
-
-      // Cape
-      ctx.fillStyle = hexCss(ch.primaryColor);
-      roundRectPath(ctx, 16, 30, 32, 24, 8);
-      ctx.fill();
-      ctx.stroke();
-
-      // Pauldrons
-      ctx.fillStyle = hexCss(ch.secondaryColor);
-      ctx.beginPath();
-      ctx.arc(16, 30, 10, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      ctx.beginPath();
-      ctx.arc(48, 30, 10, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-
-      // Torso / Chestplate
-      ctx.fillStyle = hexCss(ch.primaryColor);
-      ctx.beginPath();
-      ctx.arc(32, 32, 15, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-
-      // Helmet / Head
-      ctx.fillStyle = hexCss(ch.secondaryColor);
-      ctx.beginPath();
-      ctx.arc(32, 24, 13, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-
-      // Glowing Visor / Eyes
-      ctx.fillStyle = '#0f172a';
-      roundRectPath(ctx, 23, 21, 18, 7, 3);
-      ctx.fill();
-      ctx.fillStyle = hexCss(ch.visorColor);
-      ctx.beginPath();
-      ctx.arc(27, 24.5, 2.3, 0, Math.PI * 2);
-      ctx.arc(37, 24.5, 2.3, 0, Math.PI * 2);
-      ctx.fill();
+      drawDefaultSmileyFace(ctx, 128, { withShadow: true });
     });
   }
 

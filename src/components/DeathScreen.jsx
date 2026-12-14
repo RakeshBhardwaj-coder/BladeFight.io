@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Clock, Crown, LogOut, Play, Skull, Trophy, Tv } from 'lucide-react';
-import { GoldCoinIcon } from './CoinUI.jsx';
+import { Clock, Crown, LogOut, Play, Skull, Trophy } from 'lucide-react';
+import { GoldCoinIcon, WatchAdIcon } from './CoinUI.jsx';
 import { CHARACTERS } from '../data/gameConfig.js';
 import { getCharacterFacePreviewUrl } from '../systems/CartoonArt.js';
 import { DEFAULT_DEATH_MESSAGE } from '../utils/sanitize.js';
@@ -223,9 +223,9 @@ export default function DeathScreen({
                 onClick={onWatchAdForCoins}
                 className="cartoon-btn w-full py-3 px-4 rounded-2xl bg-gradient-to-b from-[#38BDF8] to-[#0284C7] text-[#FFFDF7] font-display font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
               >
-                <Tv className="w-4 h-4 shrink-0" />
+                <WatchAdIcon className="w-5 h-5 shrink-0" />
                 <GoldCoinIcon className="w-5 h-5 shrink-0" />
-                <span>Optional: Watch Ad for +250 Coins</span>
+                <span>Watch Ad &amp; Earn 250 Coins</span>
               </button>
             )}
 

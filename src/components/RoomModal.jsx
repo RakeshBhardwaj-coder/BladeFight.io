@@ -41,6 +41,7 @@ export default function RoomModal({
   const [statusText, setStatusText] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [copiedWhat, setCopiedWhat] = useState('');
+  const [manualCopyValue, setManualCopyValue] = useState('');
   const [openRooms, setOpenRooms] = useState([]);
   const [loadingRooms, setLoadingRooms] = useState(false);
   const [liveRoom, setLiveRoom] = useState(() => multiplayerClient.getLiveRoomDetails());
@@ -84,12 +85,14 @@ export default function RoomModal({
     : SHARE_BASE_URL;
 
   const copyText = async (text, label) => {
+    setErrorMsg('');
     const ok = await copyTextToClipboard(text);
     if (ok) {
+      setManualCopyValue('');
       setCopiedWhat(label);
       setTimeout(() => setCopiedWhat(''), 2000);
     } else {
-      setErrorMsg(`Copy failed. Share: ${text}`);
+      setManualCopyValue(String(text || ''));
     }
   };
 
@@ -106,15 +109,17 @@ export default function RoomModal({
   };
 
   const handleNativeShare = async () => {
+    setErrorMsg('');
     const res = await shareOrCopyInviteLink({
       roomCode: liveRoom?.roomCode || liveRoom?.roomId,
       mapId: liveRoom?.mapId || mapChoice,
     });
     if (res.copied || res.shared) {
+      setManualCopyValue('');
       setCopiedWhat('link');
       setTimeout(() => setCopiedWhat(''), 2000);
     } else {
-      setErrorMsg(`Share link: ${res.url}`);
+      setManualCopyValue(res.url || shareLink);
     }
   };
 
@@ -237,6 +242,23 @@ export default function RoomModal({
             <div className="cartoon-well rounded-xl px-3 py-1.5 text-[11px] font-mono-num text-sky-300 truncate select-all">
               {shareLink}
             </div>
+
+            {manualCopyValue && (
+              <div className="cartoon-well !border-emerald-400/50 rounded-xl p-2 space-y-1">
+                <div className="text-[10px] font-extrabold uppercase tracking-wide text-emerald-300">
+                  Press Ctrl+C (or tap &amp; copy) to share:
+                </div>
+                <input
+                  type="text"
+                  readOnly
+                  value={manualCopyValue}
+                  onFocus={(e) => e.currentTarget.select()}
+                  onClick={(e) => e.currentTarget.select()}
+                  autoFocus
+                  className="w-full bg-[#080D15] text-[#FFFDF7] font-mono-num text-xs font-bold px-2.5 py-1.5 rounded-lg border border-emerald-500/40 outline-none select-all"
+                />
+              </div>
+            )}
 
             {/* Live Members inside this Room */}
             {(liveRoom.members || []).length > 0 && (

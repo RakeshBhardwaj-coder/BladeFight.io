@@ -127,10 +127,14 @@ export class PlayerViewPool {
     speedAura.setVisible(false);
     speedAura.setAlpha(0);
 
+    const magnetAura = scene.add.image(0, 0, 'fx_magnet_aura');
+    magnetAura.setVisible(false);
+    magnetAura.setAlpha(0);
+
     const body = scene.add.image(0, 0, 'char_crimson_knight');
 
     const nameTxt = scene.add
-      .text(0, -39, 'Warrior', {
+      .text(0, -39, '', {
         fontFamily: 'Fredoka, Nunito, sans-serif',
         fontSize: '16px',
         fontStyle: 'bold',
@@ -142,7 +146,7 @@ export class PlayerViewPool {
       })
       .setOrigin(0.5);
 
-    const crown = scene.add.image(0, -58, 'boss_crown');
+    const crown = scene.add.image(0, -52, 'boss_crown');
     crown.setScale(0.92);
     crown.setVisible(false);
 
@@ -160,12 +164,13 @@ export class PlayerViewPool {
       })
       .setOrigin(0.5);
 
-    container.add([nitroAura, nitroFlame, speedAura, shieldRing, body, crown, nameTxt, lvlBadge]);
+    container.add([nitroAura, nitroFlame, magnetAura, speedAura, shieldRing, body, crown, nameTxt, lvlBadge]);
 
     return {
       container,
       nitroAura,
       nitroFlame,
+      magnetAura,
       shieldRing,
       speedAura,
       body,
@@ -186,8 +191,10 @@ export class PlayerViewPool {
     view.body.setAlpha(1);
     view.nitroAura.setVisible(false);
     view.nitroFlame.setVisible(false);
+    view.magnetAura?.setVisible(false);
     view.shieldRing.setVisible(false);
     view.speedAura.setVisible(false);
+    view.nameTxt.setVisible(true);
     view.crown.setVisible(false);
     view.trailPoints.length = 0;
     return view;
@@ -227,7 +234,7 @@ export class EnemyViewPool {
 
     const body = scene.add.image(0, 0, 'char_crimson_knight');
     const nameTxt = scene.add
-      .text(0, -39, 'Guard', {
+      .text(0, -39, '', {
         fontFamily: 'Fredoka, Nunito, sans-serif',
         fontSize: '14.5px',
         fontStyle: 'bold',
@@ -250,7 +257,7 @@ export class EnemyViewPool {
       })
       .setOrigin(0.5);
 
-    const crown = scene.add.image(0, -58, 'boss_crown');
+    const crown = scene.add.image(0, -52, 'boss_crown');
     crown.setVisible(false);
 
     container.add([body, nameTxt, lvlBadge, crown]);
@@ -274,6 +281,7 @@ export class EnemyViewPool {
     view.body.setAlpha(1);
     view.crown.setScale(isBoss ? 1.1 : 0.9);
     view.crown.setVisible(false);
+    view.nameTxt.setVisible(true);
     return view;
   }
 

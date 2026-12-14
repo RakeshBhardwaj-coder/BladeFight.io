@@ -4,6 +4,7 @@ import { Plus } from 'lucide-react';
 export function GoldCoinIcon({ className = 'w-5 h-5' }) {
   const uid = useId().replace(/:/g, '');
   const faceGrad = `cartoon-coin-face-${uid}`;
+  const rimGrad = `cartoon-coin-rim-${uid}`;
 
   return (
     <svg
@@ -13,41 +14,92 @@ export function GoldCoinIcon({ className = 'w-5 h-5' }) {
       className={`shrink-0 ${className}`}
     >
       <defs>
-        <linearGradient id={faceGrad} x1="8" y1="5" x2="28" y2="30" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#FFF59D" />
-          <stop offset="42%" stopColor="#FFD426" />
+        <linearGradient id={faceGrad} x1="8" y1="4" x2="28" y2="30" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FFF6A1" />
+          <stop offset="45%" stopColor="#FFD426" />
           <stop offset="100%" stopColor="#F59E0B" />
+        </linearGradient>
+        <linearGradient id={rimGrad} x1="18" y1="6" x2="18" y2="34" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#D97706" />
+          <stop offset="100%" stopColor="#92400E" />
         </linearGradient>
       </defs>
 
-      {/* Chunky 3D cartoon lower rim extrusion */}
-      <circle cx="18" cy="20" r="14" fill="#B45309" stroke="#18120B" strokeWidth="2.6" />
-      {/* Bright sunny cartoon gold coin body */}
-      <circle cx="18" cy="16.5" r="14" fill={`url(#${faceGrad})`} stroke="#18120B" strokeWidth="2.6" />
-
-      {/* Inner embossed ring */}
-      <circle cx="18" cy="16.5" r="9.6" fill="#FBBF24" stroke="#B45309" strokeWidth="1.8" />
-
-      {/* Bold cartoon vertical shine slot emblem */}
+      {/* Simple 3D gold coin base rim */}
+      <circle cx="18" cy="19.5" r="13.5" fill={`url(#${rimGrad})`} stroke="#14110B" strokeWidth="2.3" />
+      {/* Simple gold coin face */}
+      <circle cx="18" cy="16.5" r="13.5" fill={`url(#${faceGrad})`} stroke="#14110B" strokeWidth="2.3" />
+      {/* Clean inner embossed circle */}
+      <circle cx="18" cy="16.5" r="9.6" fill="#FBBF24" stroke="#B45309" strokeWidth="1.6" />
+      {/* Classic simple vertical coin bar */}
       <rect
-        x="15.7"
+        x="15.8"
         y="10.8"
-        width="4.6"
+        width="4.4"
         height="11.4"
-        rx="2.3"
+        rx="2.2"
         fill="#FFFBEB"
         stroke="#B45309"
-        strokeWidth="1.6"
+        strokeWidth="1.4"
       />
-
-      {/* Crisp cartoon top-left glossy highlight */}
+      {/* Subtle top-left shine */}
       <path
-        d="M9.6 11.4C11.3 8.5 14.3 7 17.5 7"
+        d="M9.8 11.4C11.6 8.7 14.4 7.2 17.5 7.2"
         stroke="#FFFFFF"
-        strokeWidth="2.2"
+        strokeWidth="2"
         strokeLinecap="round"
+        opacity="0.9"
       />
-      <circle cx="12.2" cy="21.5" r="1.4" fill="#FFFBEB" opacity="0.85" />
+    </svg>
+  );
+}
+
+export function WatchAdIcon({ className = 'w-5 h-5' }) {
+  const uid = useId().replace(/:/g, '');
+  const bodyGrad = `watch-ad-body-${uid}`;
+
+  return (
+    <svg
+      viewBox="0 0 36 36"
+      fill="none"
+      aria-hidden="true"
+      className={`shrink-0 ${className}`}
+    >
+      <defs>
+        <linearGradient id={bodyGrad} x1="5" y1="8" x2="31" y2="31" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#334155" />
+          <stop offset="100%" stopColor="#1E293B" />
+        </linearGradient>
+      </defs>
+
+      {/* Film clapperboard / video ad frame (non-YouTube) */}
+      <rect
+        x="4"
+        y="6.5"
+        width="28"
+        height="24"
+        rx="6"
+        fill={`url(#${bodyGrad})`}
+        stroke="#101521"
+        strokeWidth="2.4"
+      />
+      {/* Top filmstrip header bar */}
+      <path
+        d="M5.2 12.2H30.8V10.5C30.8 8.4 29.1 7.2 27 7.2H9C6.9 7.2 5.2 8.4 5.2 10.5V12.2Z"
+        fill="#0EA5E9"
+      />
+      {/* Diagonal clapper stripes */}
+      <path d="M10.5 7.4L8.2 12.2M16.5 7.4L14.2 12.2M22.5 7.4L20.2 12.2M28 7.6L26 12.2" stroke="#0F172A" strokeWidth="1.9" />
+      <line x1="4.8" y1="12.5" x2="31.2" y2="12.5" stroke="#101521" strokeWidth="2" />
+
+      {/* Crisp golden play triangle inside dark screen */}
+      <path
+        d="M15.2 16.2L23.4 20.8L15.2 25.4V16.2Z"
+        fill="#FFD426"
+        stroke="#101521"
+        strokeWidth="1.7"
+        strokeLinejoin="round"
+      />
     </svg>
   );
 }

@@ -1,7 +1,6 @@
 import { ARENA_MAPS, CHARACTERS, SWORD_SKINS } from '../data/gameConfig.js';
 
 const swordPreviewCache = new Map();
-const charFacePreviewCache = new Map();
 
 function hexCss(num, alpha = 1) {
   const hex = (num >>> 0).toString(16).padStart(6, '0');
@@ -274,14 +273,15 @@ export function getCartoonArenaPreviewUrl(mapId) {
   return map?.texturePath || '';
 }
 
-function drawCartoonCharacterFace(ctx, size, ch) {
+let defaultSmileyUrlCache = '';
+
+export function drawDefaultSmileyFace(ctx, size = 128, opts = {}) {
   const s = size / 128;
-  const primary = hexCss(ch?.primaryColor || 0xdc2626);
-  const primaryDark = shadeHex(ch?.primaryColor || 0xdc2626, 0.72);
-  const secondary = hexCss(ch?.secondaryColor || 0x94a3b8);
-  const secondaryBright = mixWhiteHex(ch?.secondaryColor || 0x94a3b8, 0.35);
-  const visor = hexCss(ch?.visorColor || 0xfbbf24);
+  const fillTop = opts.fillTop || '#FFF3A1';
+  const fillMid = opts.fillMid || '#FFD426';
+  const fillBottom = opts.fillBottom || '#F59E0B';
   const ink = '#101521';
+  const withShadow = opts.withShadow !== false;
 
   ctx.save();
   ctx.clearRect(0, 0, size, size);
@@ -289,94 +289,84 @@ function drawCartoonCharacterFace(ctx, size, ch) {
   ctx.lineJoin = 'round';
   ctx.lineCap = 'round';
 
-  // Radial background aura
-  const bg = ctx.createRadialGradient(64, 58, 10, 64, 64, 64);
-  bg.addColorStop(0, hexCss(ch?.primaryColor || 0xdc2626, 0.34));
-  bg.addColorStop(1, '#141C2E');
-  ctx.fillStyle = bg;
-  ctx.fillRect(0, 0, 128, 128);
-
-  // Shoulders / cape base
-  ctx.fillStyle = primaryDark;
-  ctx.strokeStyle = ink;
-  ctx.lineWidth = 4.5;
-  ctx.beginPath();
-  ctx.ellipse(64, 114, 46, 26, 0, Math.PI, Math.PI * 2);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-
-  // Left & right pauldrons
-  for (const px of [24, 104]) {
-    ctx.fillStyle = secondary;
+  // Soft ground contact shadow for arena sprite readability
+  if (withShadow) {
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.28)';
     ctx.beginPath();
-    ctx.arc(px, 104, 17, 0, Math.PI * 2);
+    ctx.ellipse(64, 112, 38, 12, 0, 0, Math.PI * 2);
     ctx.fill();
-    ctx.stroke();
   }
 
-  // Main helmet / head
-  ctx.fillStyle = secondary;
+  // Clean circular head with warm radial cartoon shading
+  const r = withShadow ? 48 : 54;
+  const cy = withShadow ? 60 : 64;
+  const grad = ctx.createRadialGradient(50, cy - 18, 8, 64, cy, r + 6);
+  grad.addColorStop(0, fillTop);
+  grad.addColorStop(0.55, fillMid);
+  grad.addColorStop(1, fillBottom);
+
+  ctx.fillStyle = grad;
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = 6.5;
   ctx.beginPath();
-  ctx.arc(64, 64, 38, 0, Math.PI * 2);
+  ctx.arc(64, cy, r, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
 
-  // Top helmet highlight
-  ctx.fillStyle = secondaryBright;
+  // Subtle top-left glossy highlight arc
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
   ctx.beginPath();
-  ctx.ellipse(54, 42, 16, 8, -0.35, 0, Math.PI * 2);
+  ctx.ellipse(47, cy - r * 0.52, r * 0.3, r * 0.14, -0.45, 0, Math.PI * 2);
   ctx.fill();
 
-  // Crest / brow accent
-  ctx.fillStyle = primary;
+  // Subtle warm cheek blushes
+  ctx.fillStyle = 'rgba(251, 113, 133, 0.32)';
   ctx.beginPath();
-  ctx.moveTo(64, 20);
-  ctx.lineTo(75, 42);
-  ctx.lineTo(53, 42);
-  ctx.closePath();
-  ctx.fill();
-  ctx.stroke();
-
-  // Dark visor slot
-  ctx.fillStyle = '#0F172A';
-  roundRectPath(ctx, 35, 52, 58, 24, 11);
-  ctx.fill();
-  ctx.stroke();
-
-  // Expressive glowing eyes inside visor
-  ctx.fillStyle = visor;
-  ctx.beginPath();
-  ctx.ellipse(49, 64, 7.5, 6.2, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.beginPath();
-  ctx.ellipse(79, 64, 7.5, 6.2, 0, 0, Math.PI * 2);
+  ctx.ellipse(37, cy + 9, 9.5, 5.5, 0, 0, Math.PI * 2);
+  ctx.ellipse(91, cy + 9, 9.5, 5.5, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Eye shine dots
+  // Simple clean friendly eyes
+  const eyeY = cy - 9;
+  const eyeOffsetX = 18;
+  ctx.fillStyle = ink;
+  ctx.beginPath();
+  ctx.ellipse(64 - eyeOffsetX, eyeY, 6.4, 7.6, 0, 0, Math.PI * 2);
+  ctx.ellipse(64 + eyeOffsetX, eyeY, 6.4, 7.6, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Tiny crisp white eye highlights
   ctx.fillStyle = '#FFFFFF';
   ctx.beginPath();
-  ctx.arc(46.5, 61.5, 2.3, 0, Math.PI * 2);
-  ctx.arc(76.5, 61.5, 2.3, 0, Math.PI * 2);
+  ctx.arc(64 - eyeOffsetX - 2.1, eyeY - 2.6, 2.3, 0, Math.PI * 2);
+  ctx.arc(64 + eyeOffsetX - 2.1, eyeY - 2.6, 2.3, 0, Math.PI * 2);
   ctx.fill();
 
+  // Clean simple curved smile
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = 5.4;
+  ctx.beginPath();
+  ctx.arc(64, cy + 5, 19, 0.2 * Math.PI, 0.8 * Math.PI);
+  ctx.stroke();
+
   ctx.restore();
+}
+
+export function getDefaultSmileyFaceUrl() {
+  if (typeof document === 'undefined') return '';
+  if (defaultSmileyUrlCache) return defaultSmileyUrlCache;
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  drawDefaultSmileyFace(ctx, 128, { withShadow: false });
+  defaultSmileyUrlCache = canvas.toDataURL('image/png');
+  return defaultSmileyUrlCache;
 }
 
 export function getCharacterFacePreviewUrl(characterId, customFacePreview = null, customFaceEnabled = false) {
   if (customFaceEnabled && customFacePreview) {
     return customFacePreview;
   }
-  const ch = CHARACTERS.find((c) => c.id === characterId) || CHARACTERS[0];
-  if (ch?.portrait) return ch.portrait;
-  if (!ch || typeof document === 'undefined') return '';
-  if (charFacePreviewCache.has(ch.id)) return charFacePreviewCache.get(ch.id);
-  const canvas = document.createElement('canvas');
-  canvas.width = 128;
-  canvas.height = 128;
-  const ctx = canvas.getContext('2d');
-  drawCartoonCharacterFace(ctx, 128, ch);
-  const url = canvas.toDataURL('image/png');
-  charFacePreviewCache.set(ch.id, url);
-  return url;
+  return getDefaultSmileyFaceUrl();
 }

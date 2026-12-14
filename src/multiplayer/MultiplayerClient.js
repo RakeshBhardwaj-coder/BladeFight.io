@@ -180,6 +180,12 @@ function isStaticHostError(err) {
   return /STATIC_HOST_NO_COLYSEUS|method not allowed/i.test(msg);
 }
 
+function isSeatExpiredError(err) {
+  const code = Number(err?.code || 0);
+  const msg = String(err?.message || err || '');
+  return code === 524 || /seat reservation expired/i.test(msg);
+}
+
 function isColdStartOrNetworkError(err) {
   const msg = String(err?.message || err || '');
   const code = Number(err?.code || 0);
@@ -198,6 +204,9 @@ function sleepMs(ms) {
 function formatFriendlyNetworkError(err, fallbackMsg) {
   if (isStaticHostError(err)) {
     return 'No Colyseus game server is connected to this Firebase Hosting site yet. Deploy the free-tier Colyseus server (render.yaml) and set VITE_COLYSEUS_URL=wss://<your-service>.onrender.com in .env.production before running npm run build && firebase deploy.';
+  }
+  if (isSeatExpiredError(err)) {
+    return 'Connection took too long and the room seat expired. Please try again.';
   }
   const raw = String(err?.message || '').trim();
   if (!isColdStartOrNetworkError(err)) {
@@ -253,6 +262,7 @@ class BladeMultiplayerClient {
     };
     this._detachCallbacks = [];
     this._warmUpStarted = false;
+    this._connectSeq = 0;
 
     // Pre-warm remote free-tier Colyseus server (Render / Koyeb / Fly.io) in the background on page load
     if (typeof window !== 'undefined' && getConfiguredRemoteEndpoint()) {
@@ -268,7 +278,7 @@ class BladeMultiplayerClient {
     safeColyseusFetch(`${base}/health`, { method: 'GET', headers: { Accept: 'application/json' } }).catch(() => {});
   }
 
-  async _withClientFallback(operation) {
+  async _withClientFallback(operation, { retrySeatExpired = true } = {}) {
     const configuredRemote = getConfiguredRemoteEndpoint();
     const candidates = resolveCandidateEndpoints(this.endpoint);
     let lastErr = null;
@@ -277,7 +287,7 @@ class BladeMultiplayerClient {
       const ep = candidates[i];
       const candidateClient = ep === this.endpoint ? this.client : createColyseusClient(ep);
       // Free-tier hosts (Render / Koyeb / Fly.io) can sleep after 15 min idle and need 1-3 retries while waking
-      const maxAttempts = configuredRemote && ep === configuredRemote ? 3 : 1;
+      const maxAttempts = configuredRemote && ep === configuredRemote ? 3 : 2;
 
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         try {
@@ -293,16 +303,23 @@ class BladeMultiplayerClient {
           if (isStaticHostError(err)) {
             break;
           }
-          if (!isColdStartOrNetworkError(err)) {
-            this.emit('status', '');
-            throw err;
+          const canRetrySeat = retrySeatExpired && isSeatExpiredError(err) && attempt < 2;
+          const canRetryNetwork = isColdStartOrNetworkError(err) && attempt < maxAttempts;
+          if (!canRetrySeat && !canRetryNetwork) {
+            if (!isColdStartOrNetworkError(err) && !isSeatExpiredError(err)) {
+              this.emit('status', '');
+              throw err;
+            }
+            break;
           }
-          if (attempt < maxAttempts) {
-            this.emit('status', `Waking free-tier server... (${attempt}/${maxAttempts})`);
-            this.warmUpServer(ep);
-            await sleepMs(attempt * 3000);
+          if (canRetrySeat) {
+            this.emit('status', 'Refreshing room seat...');
+            await sleepMs(250);
             continue;
           }
+          this.emit('status', `Waking free-tier server... (${attempt}/${maxAttempts})`);
+          this.warmUpServer(ep);
+          await sleepMs(attempt * 3000);
         }
       }
     }
@@ -476,6 +493,17 @@ class BladeMultiplayerClient {
       this.emit('state', state);
     });
 
+    room.onError((code, message) => {
+      if (Number(code) === 524 || /seat reservation expired/i.test(String(message || ''))) {
+        if (room.reconnection) {
+          room.reconnection.enabled = false;
+        }
+        this._clearSessionMeta();
+      }
+      this.lastError = formatFriendlyNetworkError({ code, message }, 'Room connection error');
+      this.emit('room_error', { code, message: this.lastError });
+    });
+
     room.onLeave((code) => {
       if (this.room === room) {
         this._cleanupActivePrediction();
@@ -520,12 +548,28 @@ class BladeMultiplayerClient {
     };
   }
 
+  async _attachIfCurrent(seq, room, fallbackMapId) {
+    if (!room) return null;
+    if (seq !== this._connectSeq) {
+      try {
+        await room.leave?.(true);
+      } catch {
+        // Ignore cleanup failure for superseded attempt
+      }
+      return null;
+    }
+    return this._attachRoom(room, fallbackMapId);
+  }
+
   async playOnline(options = {}) {
     return this.quickPlay(options);
   }
 
   async quickPlay(options = {}) {
+    const seq = ++this._connectSeq;
     await this.leave(false);
+    if (seq !== this._connectSeq) return null;
+
     const joinOpts = this._buildJoinOptions({
       ...options,
       isPrivate: false,
@@ -537,7 +581,7 @@ class BladeMultiplayerClient {
         this.emit('status', 'Creating online arena...');
         const peerRoom = await createPeerFallbackRoom(joinOpts);
         this.emit('status', '');
-        return this._attachRoom(peerRoom, joinOpts.mapId);
+        return this._attachIfCurrent(seq, peerRoom, joinOpts.mapId);
       } catch (err) {
         this.emit('status', '');
         this.lastError = formatFriendlyNetworkError(err, 'Could not connect to multiplayer arena');
@@ -547,22 +591,24 @@ class BladeMultiplayerClient {
 
     try {
       const openRooms = await this.fetchOpenRooms(joinOpts.mode);
+      if (seq !== this._connectSeq) return null;
       const preferred = openRooms.find(
         (r) => !r.isPrivate && r.clients < r.maxClients && (!options.mapId || r.mapId === joinOpts.mapId)
       );
       if (preferred) {
         const room = await this._withClientFallback((client) => client.joinById(preferred.roomId, joinOpts));
-        return this._attachRoom(room, preferred.mapId || joinOpts.mapId);
+        return this._attachIfCurrent(seq, room, preferred.mapId || joinOpts.mapId);
       }
       const room = await this._withClientFallback((client) => client.create(ROOM_TYPE, joinOpts));
-      return this._attachRoom(room, joinOpts.mapId);
+      return this._attachIfCurrent(seq, room, joinOpts.mapId);
     } catch (err) {
+      if (seq !== this._connectSeq) return null;
       if (isStaticHostError(err) || isColdStartOrNetworkError(err)) {
         try {
           this.emit('status', 'Connecting direct peer room...');
           const peerRoom = await createPeerFallbackRoom(joinOpts);
           this.emit('status', '');
-          return this._attachRoom(peerRoom, joinOpts.mapId);
+          return this._attachIfCurrent(seq, peerRoom, joinOpts.mapId);
         } catch {
           this.emit('status', '');
         }
@@ -573,7 +619,10 @@ class BladeMultiplayerClient {
   }
 
   async createPublicRoom(options = {}) {
+    const seq = ++this._connectSeq;
     await this.leave(false);
+    if (seq !== this._connectSeq) return null;
+
     const joinOpts = this._buildJoinOptions({
       ...options,
       isPrivate: false,
@@ -585,7 +634,7 @@ class BladeMultiplayerClient {
         this.emit('status', 'Creating online room...');
         const peerRoom = await createPeerFallbackRoom(joinOpts);
         this.emit('status', '');
-        return this._attachRoom(peerRoom, joinOpts.mapId);
+        return this._attachIfCurrent(seq, peerRoom, joinOpts.mapId);
       } catch (err) {
         this.emit('status', '');
         this.lastError = formatFriendlyNetworkError(err, 'Failed to create public room');
@@ -595,14 +644,15 @@ class BladeMultiplayerClient {
 
     try {
       const room = await this._withClientFallback((client) => client.create(ROOM_TYPE, joinOpts));
-      return this._attachRoom(room, joinOpts.mapId);
+      return this._attachIfCurrent(seq, room, joinOpts.mapId);
     } catch (err) {
+      if (seq !== this._connectSeq) return null;
       if (isStaticHostError(err) || isColdStartOrNetworkError(err)) {
         try {
           this.emit('status', 'Connecting direct peer room...');
           const peerRoom = await createPeerFallbackRoom(joinOpts);
           this.emit('status', '');
-          return this._attachRoom(peerRoom, joinOpts.mapId);
+          return this._attachIfCurrent(seq, peerRoom, joinOpts.mapId);
         } catch {
           this.emit('status', '');
         }
@@ -613,7 +663,10 @@ class BladeMultiplayerClient {
   }
 
   async createPrivateRoom(options = {}) {
+    const seq = ++this._connectSeq;
     await this.leave(false);
+    if (seq !== this._connectSeq) return null;
+
     const joinOpts = this._buildJoinOptions({
       ...options,
       isPrivate: true,
@@ -625,7 +678,7 @@ class BladeMultiplayerClient {
         this.emit('status', 'Creating private room...');
         const peerRoom = await createPeerFallbackRoom(joinOpts);
         this.emit('status', '');
-        return this._attachRoom(peerRoom, joinOpts.mapId);
+        return this._attachIfCurrent(seq, peerRoom, joinOpts.mapId);
       } catch (err) {
         this.emit('status', '');
         this.lastError = formatFriendlyNetworkError(err, 'Failed to create private room');
@@ -635,14 +688,15 @@ class BladeMultiplayerClient {
 
     try {
       const room = await this._withClientFallback((client) => client.create(ROOM_TYPE, joinOpts));
-      return this._attachRoom(room, joinOpts.mapId);
+      return this._attachIfCurrent(seq, room, joinOpts.mapId);
     } catch (err) {
+      if (seq !== this._connectSeq) return null;
       if (isStaticHostError(err) || isColdStartOrNetworkError(err)) {
         try {
           this.emit('status', 'Connecting direct peer room...');
           const peerRoom = await createPeerFallbackRoom(joinOpts);
           this.emit('status', '');
-          return this._attachRoom(peerRoom, joinOpts.mapId);
+          return this._attachIfCurrent(seq, peerRoom, joinOpts.mapId);
         } catch {
           this.emit('status', '');
         }
@@ -662,7 +716,10 @@ class BladeMultiplayerClient {
       this.lastError = 'Please enter a valid 6-character room code.';
       return null;
     }
+    const seq = ++this._connectSeq;
     await this.leave(false);
+    if (seq !== this._connectSeq) return null;
+
     const joinOpts = this._buildJoinOptions({ ...options, roomCode: cleanCode });
 
     if (isStaticFrontendWithoutColyseus()) {
@@ -670,7 +727,7 @@ class BladeMultiplayerClient {
         this.emit('status', `Joining room ${cleanCode}...`);
         const peerRoom = await joinPeerFallbackRoom(cleanCode, joinOpts);
         this.emit('status', '');
-        return this._attachRoom(peerRoom, joinOpts.mapId);
+        return this._attachIfCurrent(seq, peerRoom, joinOpts.mapId);
       } catch (err) {
         this.emit('status', '');
         this.lastError = err?.message || `Room ${cleanCode} has expired or was not found.`;
@@ -680,14 +737,15 @@ class BladeMultiplayerClient {
 
     try {
       const room = await this._withClientFallback((client) => client.joinById(cleanCode, joinOpts));
-      return this._attachRoom(room, joinOpts.mapId);
+      return this._attachIfCurrent(seq, room, joinOpts.mapId);
     } catch (err) {
+      if (seq !== this._connectSeq) return null;
       if (isStaticHostError(err) || isColdStartOrNetworkError(err)) {
         try {
           this.emit('status', `Joining peer room ${cleanCode}...`);
           const peerRoom = await joinPeerFallbackRoom(cleanCode, joinOpts);
           this.emit('status', '');
-          return this._attachRoom(peerRoom, joinOpts.mapId);
+          return this._attachIfCurrent(seq, peerRoom, joinOpts.mapId);
         } catch (peerErr) {
           this.emit('status', '');
           this.lastError = peerErr?.message || `Room ${cleanCode} has expired or was not found.`;
@@ -747,7 +805,9 @@ class BladeMultiplayerClient {
         this._clearSessionMeta();
         return null;
       }
-      const room = await this._withClientFallback((client) => client.reconnect(saved.reconnectionToken));
+      const room = await this._withClientFallback((client) => client.reconnect(saved.reconnectionToken), {
+        retrySeatExpired: false,
+      });
       return this._attachRoom(room, saved.mapId || 'deep_moss');
     } catch {
       this._clearSessionMeta();

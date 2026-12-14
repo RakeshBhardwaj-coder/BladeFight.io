@@ -13,8 +13,12 @@ import {
 } from '../data/gameConfig.js';
 import { DEFAULT_DEATH_MESSAGE, sanitizeDeathMessage } from '../utils/sanitize.js';
 
-const SHIELD_DURATION = 7.0;
-const SPEED_BOOST_DURATION = 4.0;
+const SHIELD_DURATION = 6.0;
+const SPEED_BOOST_DURATION = 4.5;
+const MAGNET_DURATION = 8.0;
+const MAGNET_PULL_RADIUS = 240;
+const MAGNET_BASE_PULL_SPEED = 480;
+const MAGNET_CLOSE_BONUS_SPEED = 560;
 
 function clamp(v, min, max) {
   return Math.max(min, Math.min(max, v));
@@ -87,6 +91,7 @@ export class LocalSimulation {
     this.nextId = 1;
     this.spawnTimer = this.isDemo ? 0.5 : 1.6;
     this.swordSpawnTimer = this.isDemo ? 0.6 : 1.8;
+    this.powerupSpawnTimer = this.isDemo ? 3.5 : 6.5;
     this.bossTimer = mode === 'boss_rush' ? 6 : 38;
     this.bossIndex = 0;
     this.nextKingTime = 8;
@@ -188,10 +193,11 @@ export class LocalSimulation {
         const dist = 90 + Math.sqrt(Math.random()) * 780;
         this._spawnOrb('sword', Math.cos(ang) * dist, Math.sin(ang) * dist, 1);
       }
-      for (let i = 0; i < 5; i++) {
-        const ang = (i / 5) * Math.PI * 2;
-        const dist = 180 + (i % 2) * 210;
-        this._spawnOrb(i % 2 === 0 ? 'shield' : 'speed_potion', Math.cos(ang) * dist, Math.sin(ang) * dist, 1);
+      const demoBuffs = ['shield', 'speed_potion', 'magnet'];
+      for (let i = 0; i < demoBuffs.length; i++) {
+        const ang = (i / demoBuffs.length) * Math.PI * 2;
+        const dist = 220 + (i % 2) * 180;
+        this._spawnOrb(demoBuffs[i], Math.cos(ang) * dist, Math.sin(ang) * dist, 1);
       }
     } else {
       // Scatter mid and large coins across the arena (no blue XP pills)
@@ -211,16 +217,14 @@ export class LocalSimulation {
         const dist = 140 + Math.sqrt(Math.random()) * (ARENA_RADIUS - 260);
         this._spawnOrb('sword', Math.cos(ang) * dist, Math.sin(ang) * dist, 1);
       }
-      // Scatter Defence Shield pickups and Speed Boost Potions around the arena
-      for (let i = 0; i < 10; i++) {
-        const ang = Math.random() * Math.PI * 2;
-        const dist = 200 + Math.sqrt(Math.random()) * (ARENA_RADIUS - 360);
-        this._spawnOrb('shield', Math.cos(ang) * dist, Math.sin(ang) * dist, 1);
-      }
-      for (let i = 0; i < 10; i++) {
-        const ang = Math.random() * Math.PI * 2;
-        const dist = 200 + Math.sqrt(Math.random()) * (ARENA_RADIUS - 360);
-        this._spawnOrb('speed_potion', Math.cos(ang) * dist, Math.sin(ang) * dist, 1);
+      // Balanced initial power-up scatter (Shield, Speed, Magnet)
+      const initialPowerups = ['shield', 'speed_potion', 'magnet'];
+      for (const kind of initialPowerups) {
+        for (let i = 0; i < 4; i++) {
+          const ang = Math.random() * Math.PI * 2;
+          const dist = 260 + Math.sqrt(Math.random()) * (ARENA_RADIUS - 420);
+          this._spawnOrb(kind, Math.cos(ang) * dist, Math.sin(ang) * dist, 1);
+        }
       }
     }
   }
@@ -272,6 +276,7 @@ export class LocalSimulation {
       nitro: 100,
       boosting: false,
       speedBoostTimer: 0,
+      magnetTimer: 0,
       outsideZoneTimer: 0,
     };
     this.players.set(id, p);
@@ -588,6 +593,7 @@ export class LocalSimulation {
     p.shieldCount = 0;
     p.shieldTimer = 0;
     p.speedBoostTimer = 0;
+    p.magnetTimer = 0;
     p.outsideZoneTimer = 0;
     p.vx = 0;
     p.vy = 0;
@@ -892,6 +898,7 @@ export class LocalSimulation {
         }
       }
       if ((p.speedBoostTimer || 0) > 0) p.speedBoostTimer = Math.max(0, p.speedBoostTimer - dt);
+      if ((p.magnetTimer || 0) > 0) p.magnetTimer = Math.max(0, p.magnetTimer - dt);
       if (meta.comboTimer > 0) {
         meta.comboTimer = Math.max(0, meta.comboTimer - dt);
         if (meta.comboTimer <= 0) meta.comboCount = 0;
@@ -953,23 +960,23 @@ export class LocalSimulation {
       const canBoost = wantsBoost && meta.isMoving && (p.nitro || 0) > 4 && meta.nitroCooldown <= 0;
       if (canBoost) {
         p.boosting = true;
-        p.nitro = Math.max(0, (p.nitro || 0) - dt * 28);
+        p.nitro = Math.max(0, (p.nitro || 0) - dt * 30);
         if (p.nitro <= 1) {
           p.boosting = false;
-          meta.nitroCooldown = 1.0;
+          meta.nitroCooldown = 1.1;
         }
       } else {
         p.boosting = false;
-        p.nitro = Math.min(100, (p.nitro || 0) + dt * 18);
+        p.nitro = Math.min(100, (p.nitro || 0) + dt * 16);
       }
 
       if (meta.isMoving) {
         const extraBlades = Math.max(0, (p.swordCount || 2) - 2);
         const sizeSlowMult = Math.max(0.65, 1 / (1 + extraBlades * 0.02 + Math.max(0, (p.scale || 1) - 1) * 0.16));
-        const potionMult = (p.speedBoostTimer || 0) > 0 ? 1.6 : 1;
-        const kingMult = p.isKing ? 1.05 : 1;
-        const nitroMult = p.boosting ? 1.55 : 1.0;
-        const effectiveSpeed = Math.min(meta.speed, 520) * sizeSlowMult * potionMult * kingMult * nitroMult;
+        const potionMult = (p.speedBoostTimer || 0) > 0 ? 1.48 : 1;
+        const kingMult = p.isKing ? 1.04 : 1;
+        const nitroMult = p.boosting ? 1.54 : 1.0;
+        const effectiveSpeed = Math.min(meta.speed, 500) * sizeSlowMult * potionMult * kingMult * nitroMult;
         const targetVx = dirX * effectiveSpeed;
         const targetVy = dirY * effectiveSpeed;
         const curSpd = Math.hypot(p.vx || 0, p.vy || 0);
@@ -1031,34 +1038,78 @@ export class LocalSimulation {
       });
 
       const pickupR = 76 * p.scale;
-      alivePickers.push({ p, meta, id, px: p.x, py: p.y, rSq: pickupR * pickupR });
+      const magnetPickupR = 90 * p.scale;
+      alivePickers.push({
+        p,
+        meta,
+        id,
+        px: p.x,
+        py: p.y,
+        rSq: pickupR * pickupR,
+        magRSq: magnetPickupR * magnetPickupR,
+      });
     });
 
     const swordOrbs = [];
     const coinOrbs = [];
     let shieldOrbsCount = 0;
     let potionOrbsCount = 0;
+    let magnetOrbsCount = 0;
     this.orbs.forEach((o, oid) => {
+      // Magnet ONLY pulls nearby swords and coins when close, accelerating smoothly right into the player
+      const isMagnetTarget = o.kind === 'coin' || o.kind === 'coin_large' || o.kind === 'sword';
+      if (isMagnetTarget) {
+        let bestPicker = null;
+        let bestDistSq = Infinity;
+        let bestPullR = MAGNET_PULL_RADIUS;
+        for (let i = 0; i < alivePickers.length; i++) {
+          const picker = alivePickers[i];
+          if ((picker.p.magnetTimer || 0) <= 0) continue;
+          const pullR = MAGNET_PULL_RADIUS * Math.max(1, picker.p.scale || 1);
+          const dx = picker.px - o.x;
+          const dy = picker.py - o.y;
+          const dSq = dx * dx + dy * dy;
+          if (dSq < pullR * pullR && dSq < bestDistSq) {
+            bestDistSq = dSq;
+            bestPicker = picker;
+            bestPullR = pullR;
+          }
+        }
+        if (bestPicker && bestDistSq > 1) {
+          const d = Math.sqrt(bestDistSq);
+          const closeness = Math.max(0, Math.min(1, 1 - d / bestPullR));
+          const pullSpeed = MAGNET_BASE_PULL_SPEED + closeness * MAGNET_CLOSE_BONUS_SPEED;
+          const pullStep = Math.min(d, pullSpeed * dt);
+          o.x += ((bestPicker.px - o.x) / d) * pullStep;
+          o.y += ((bestPicker.py - o.y) / d) * pullStep;
+        }
+      }
+
       let picked = false;
       for (let i = 0; i < alivePickers.length; i++) {
         const picker = alivePickers[i];
         const dx = o.x - picker.px;
         const dy = o.y - picker.py;
-        if (dx * dx + dy * dy < picker.rSq) {
+        const effRSq = isMagnetTarget && (picker.p.magnetTimer || 0) > 0 ? picker.magRSq : picker.rSq;
+        if (dx * dx + dy * dy < effRSq) {
           const { p, meta, id } = picker;
           if (o.kind === 'sword') {
             this._collectSword(p, meta);
             if (!p.isBot) this.fxQueue.push({ t: 'sfx', playerId: id, name: 'clash' });
           } else if (o.kind === 'shield') {
-            p.shieldCount = Math.min(3, (p.shieldCount || 0) + 1);
+            p.shieldCount = Math.min(2, (p.shieldCount || 0) + 1);
             p.shieldTimer = SHIELD_DURATION;
-            this.fxQueue.push({ t: 'dmg', x: p.x, y: p.y - 22, v: '+SHIELD 7s', c: 1 });
+            this.fxQueue.push({ t: 'dmg', x: p.x, y: p.y - 22, v: '+SHIELD 6s', c: 1 });
             if (!p.isBot) this.fxQueue.push({ t: 'sfx', playerId: id, name: 'levelUp' });
           } else if (o.kind === 'speed_potion') {
             p.speedBoostTimer = SPEED_BOOST_DURATION;
-            p.nitro = Math.min(100, (p.nitro || 0) + 45);
-            this.fxQueue.push({ t: 'dmg', x: p.x, y: p.y - 22, v: '+SPEED 4s', c: 1 });
+            p.nitro = Math.min(100, (p.nitro || 0) + 35);
+            this.fxQueue.push({ t: 'dmg', x: p.x, y: p.y - 22, v: '+SPEED 4.5s', c: 1 });
             if (!p.isBot) this.fxQueue.push({ t: 'sfx', playerId: id, name: 'nitro' });
+          } else if (o.kind === 'magnet') {
+            p.magnetTimer = MAGNET_DURATION;
+            this.fxQueue.push({ t: 'dmg', x: p.x, y: p.y - 22, v: '+MAGNET 8s', c: 1 });
+            if (!p.isBot) this.fxQueue.push({ t: 'sfx', playerId: id, name: 'levelUp' });
           } else if (o.kind === 'coin' || o.kind === 'coin_large') {
             p.coins += o.value;
             p.score += o.value * 4;
@@ -1089,6 +1140,7 @@ export class LocalSimulation {
       else if (o.kind === 'coin' || o.kind === 'coin_large') coinOrbs.push({ id: oid, orb: o });
       else if (o.kind === 'shield') shieldOrbsCount += 1;
       else if (o.kind === 'speed_potion') potionOrbsCount += 1;
+      else if (o.kind === 'magnet') magnetOrbsCount += 1;
     });
 
     for (let i = 0; i < alivePickers.length; i++) {
@@ -1101,7 +1153,7 @@ export class LocalSimulation {
       }
     }
 
-    this._stepSpawning(dt, swordOrbs.length, coinOrbs.length, shieldOrbsCount, potionOrbsCount);
+    this._stepSpawning(dt, swordOrbs.length, coinOrbs.length, shieldOrbsCount, potionOrbsCount, magnetOrbsCount);
     this._stepEnemies(dt, alivePlayers, swordOrbs, coinOrbs);
 
     if (this.fxQueue.length > 0) {
@@ -2461,7 +2513,7 @@ export class LocalSimulation {
     return Math.min(4, level);
   }
 
-  _stepSpawning(dt, swordOrbsCount, coinOrbsCount = 0, shieldOrbsCount = 0, potionOrbsCount = 0) {
+  _stepSpawning(dt, swordOrbsCount, coinOrbsCount = 0, shieldOrbsCount = 0, potionOrbsCount = 0, magnetOrbsCount = 0) {
     const local =
       this.players.get(this.localId) ||
       Array.from(this.players.values()).find((pl) => !pl.isBot && pl.alive) ||
@@ -2491,16 +2543,15 @@ export class LocalSimulation {
             this._spawnOrb(isLarge ? 'coin_large' : 'coin', Math.cos(ang) * r, Math.sin(ang) * r, isLarge ? 15 : 5);
           }
         }
-        if (shieldOrbsCount < 4) {
-          const ang = Math.random() * Math.PI * 2;
-          const r = 160 + Math.random() * 520;
-          this._spawnOrb('shield', Math.cos(ang) * r, Math.sin(ang) * r, 1);
-        }
-        if (potionOrbsCount < 4) {
-          const ang = Math.random() * Math.PI * 2;
-          const r = 160 + Math.random() * 520;
-          this._spawnOrb('speed_potion', Math.cos(ang) * r, Math.sin(ang) * r, 1);
-        }
+      }
+      this.powerupSpawnTimer -= dt;
+      if (this.powerupSpawnTimer <= 0) {
+        this.powerupSpawnTimer = 5.5;
+        const ang = Math.random() * Math.PI * 2;
+        const r = 180 + Math.random() * 500;
+        if (shieldOrbsCount < 2) this._spawnOrb('shield', Math.cos(ang) * r, Math.sin(ang) * r, 1);
+        else if (potionOrbsCount < 2) this._spawnOrb('speed_potion', Math.cos(ang) * r, Math.sin(ang) * r, 1);
+        else if (magnetOrbsCount < 2) this._spawnOrb('magnet', Math.cos(ang) * r, Math.sin(ang) * r, 1);
       }
       // Keep 2 quick AI guard enemies in demo theater for extra liveliness
       this.spawnTimer -= dt;
@@ -2518,14 +2569,15 @@ export class LocalSimulation {
     const timeThreat = 1 + Math.floor(this.matchTime / 20);
     const threatLevel = Math.max(1, local.level || 1, timeThreat);
 
+    const activeSafeR = Math.max(220, this.safeRadius || ARENA_RADIUS);
+    const swordOuterR = Math.max(160, Math.min(ARENA_RADIUS - 120, activeSafeR - 95));
+    const coinOuterR = Math.max(160, Math.min(ARENA_RADIUS - 140, activeSafeR - 110));
+    const buffOuterR = Math.max(150, Math.min(ARENA_RADIUS - 180, activeSafeR - 135));
+    const minRingR = Math.min(140, swordOuterR * 0.25);
+
     this.swordSpawnTimer -= dt;
     if (this.swordSpawnTimer <= 0) {
-      this.swordSpawnTimer = 0.75;
-      const activeSafeR = Math.max(220, this.safeRadius || ARENA_RADIUS);
-      const swordOuterR = Math.max(160, Math.min(ARENA_RADIUS - 120, activeSafeR - 95));
-      const coinOuterR = Math.max(160, Math.min(ARENA_RADIUS - 140, activeSafeR - 110));
-      const buffOuterR = Math.max(150, Math.min(ARENA_RADIUS - 180, activeSafeR - 135));
-      const minRingR = Math.min(140, swordOuterR * 0.25);
+      this.swordSpawnTimer = 0.85;
 
       if (swordOrbsCount < 165) {
         const toSpawn = Math.min(10, 165 - swordOrbsCount);
@@ -2544,21 +2596,21 @@ export class LocalSimulation {
           this._spawnOrb(isLarge ? 'coin_large' : 'coin', Math.cos(ang) * r, Math.sin(ang) * r, isLarge ? 15 : 5);
         }
       }
-      if (shieldOrbsCount < 12) {
-        const toSpawnShield = Math.min(2, 12 - shieldOrbsCount);
-        for (let i = 0; i < toSpawnShield; i++) {
-          const ang = Math.random() * Math.PI * 2;
-          const r = minRingR + Math.sqrt(Math.random()) * Math.max(40, buffOuterR - minRingR);
-          this._spawnOrb('shield', Math.cos(ang) * r, Math.sin(ang) * r, 1);
-        }
-      }
-      if (potionOrbsCount < 12) {
-        const toSpawnPot = Math.min(2, 12 - potionOrbsCount);
-        for (let i = 0; i < toSpawnPot; i++) {
-          const ang = Math.random() * Math.PI * 2;
-          const r = minRingR + Math.sqrt(Math.random()) * Math.max(40, buffOuterR - minRingR);
-          this._spawnOrb('speed_potion', Math.cos(ang) * r, Math.sin(ang) * r, 1);
-        }
+    }
+
+    // Reduced, well-paced power-up spawning (1 power-up every 6.5s, capped at 5 shield / 5 speed / 4 magnet)
+    this.powerupSpawnTimer -= dt;
+    if (this.powerupSpawnTimer <= 0) {
+      this.powerupSpawnTimer = 6.5;
+      const missing = [];
+      if (shieldOrbsCount < 5) missing.push('shield');
+      if (potionOrbsCount < 5) missing.push('speed_potion');
+      if (magnetOrbsCount < 4) missing.push('magnet');
+      if (missing.length > 0) {
+        const kind = missing[Math.floor(Math.random() * missing.length)];
+        const ang = Math.random() * Math.PI * 2;
+        const r = minRingR + Math.sqrt(Math.random()) * Math.max(40, buffOuterR - minRingR);
+        this._spawnOrb(kind, Math.cos(ang) * r, Math.sin(ang) * r, 1);
       }
     }
 
@@ -3297,6 +3349,7 @@ export class LocalSimulation {
         nitro: Math.round(p.nitro ?? 100),
         boosting: Boolean(p.boosting),
         speedBoostTimer: Math.round((p.speedBoostTimer || 0) * 10) / 10,
+        magnetTimer: Math.round((p.magnetTimer || 0) * 10) / 10,
         outsideZoneTimer: Math.round((p.outsideZoneTimer || 0) * 10) / 10,
       });
     });

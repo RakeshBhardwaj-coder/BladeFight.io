@@ -1,5 +1,6 @@
 // Custom Face Sprite Sheet Processor & Compositor
 // Handles 1536x1024 Face Base Shapes (7x5), 702x468 Eye Expressions (5x4), and 483x322 Mouth Expressions (5x5)
+import { drawDefaultSmileyFace } from './CartoonArt.js';
 
 export const FACE_SHEET_SPEC = {
   key: 'faces',
@@ -580,11 +581,25 @@ export function composeCustomFaceCanvas(sheets, cfg = DEFAULT_CUSTOM_FACE_CONFIG
   const ctx = canvas.getContext('2d');
   ctx.clearRect(0, 0, outSize, outSize);
 
-  if (!sheets?.faces?.cells?.length) return canvas;
+  const faceIdx = Math.max(0, Math.min((sheets?.faces?.cells?.length || 1) - 1, cfg.faceIndex ?? 0));
+  const eyeIdx = Math.max(0, Math.min((sheets?.eyes?.cells?.length || 1) - 1, cfg.eyeIndex ?? 11));
+  const mouthIdx = Math.max(0, Math.min((sheets?.mouths?.cells?.length || 1) - 1, cfg.mouthIndex ?? 0));
 
-  const faceIdx = Math.max(0, Math.min(sheets.faces.cells.length - 1, cfg.faceIndex ?? 0));
-  const eyeIdx = Math.max(0, Math.min((sheets.eyes?.cells?.length || 1) - 1, cfg.eyeIndex ?? 0));
-  const mouthIdx = Math.max(0, Math.min((sheets.mouths?.cells?.length || 1) - 1, cfg.mouthIndex ?? 0));
+  // Starter default combination renders the clean circular smiling character face
+  if (faceIdx === 0 && eyeIdx === 11 && mouthIdx === 0) {
+    const tintObj = cfg.faceTint && cfg.faceTint !== 'none'
+      ? FACE_TINT_OPTIONS.find((t) => t.id === cfg.faceTint)
+      : null;
+    drawDefaultSmileyFace(ctx, outSize, {
+      withShadow: false,
+      fillTop: tintObj?.hex ? '#FFFDF7' : '#FFF3A1',
+      fillMid: tintObj?.hex || '#FFD426',
+      fillBottom: tintObj?.hex || '#F59E0B',
+    });
+    return canvas;
+  }
+
+  if (!sheets?.faces?.cells?.length) return canvas;
 
   const faceCell = sheets.faces.cells[faceIdx];
   const eyeCell = sheets.eyes?.cells?.[eyeIdx];
@@ -827,7 +842,12 @@ export async function getBotRandomFaceCanvases(poolSize = 28) {
       const result = [];
 
       for (let i = 0; i < poolSize; i++) {
-        let faceIndex = Math.floor(Math.random() * faceCount);
+        const pickCleanFaceIdx = () => {
+          let idx = Math.floor(Math.random() * faceCount);
+          if (idx === 32) idx = 0; // Skip robotic helmet face
+          return idx;
+        };
+        let faceIndex = pickCleanFaceIdx();
         let eyeIndex = Math.floor(Math.random() * eyeCount);
         let mouthIndex = Math.floor(Math.random() * mouthCount);
         const faceTint = tintChoices[Math.floor(Math.random() * tintChoices.length)];
@@ -839,7 +859,7 @@ export async function getBotRandomFaceCanvases(poolSize = 28) {
             usedCombos.add(key);
             break;
           }
-          faceIndex = Math.floor(Math.random() * faceCount);
+          faceIndex = pickCleanFaceIdx();
           eyeIndex = Math.floor(Math.random() * eyeCount);
           mouthIndex = Math.floor(Math.random() * mouthCount);
         }

@@ -14,7 +14,7 @@ import {
   User,
   X,
 } from 'lucide-react';
-import { CoinTreasuryBadge, GoldCoinIcon } from './CoinUI.jsx';
+import { CoinTreasuryBadge, GoldCoinIcon, WatchAdIcon } from './CoinUI.jsx';
 import { computePurchaseProgressionXp } from '../data/ProgressionSystem.js';
 import { TAUNT_OPTIONS } from '../data/gameConfig.js';
 import {
@@ -309,7 +309,7 @@ export default function FaceCustomizerModal({
                     disabled={hasAdblock || loading}
                     className="cartoon-btn-sm w-full py-2 px-3 rounded-2xl bg-gradient-to-b from-[#38BDF8] to-[#0284C7] disabled:opacity-40 disabled:cursor-not-allowed text-[#FFFDF7] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
                   >
-                    <Tv className="w-3.5 h-3.5 shrink-0" />
+                    <WatchAdIcon className="w-4 h-4 shrink-0" />
                     <GoldCoinIcon className="w-4 h-4 shrink-0" />
                     <span>{hasAdblock ? 'AdBlocker ON' : 'Watch Ad & Earn 250 Coins'}</span>
                   </button>

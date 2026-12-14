@@ -4,7 +4,6 @@ import {
   linkWithCredential,
   linkWithPopup,
   onAuthStateChanged,
-  signInAnonymously,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -323,10 +322,43 @@ export function initFirebaseAuthSession({ onUserChanged } = {}) {
   return unsub;
 }
 
+export function isGoogleSignInSupportedEnvironment() {
+  if (typeof window === 'undefined') return false;
+  try {
+    const host = (window.location.hostname || '').toLowerCase();
+    // itch.io serves HTML5 games inside sandboxed third-party iframes (*.itch.zone / *.hwcdn.net)
+    // where Firebase Auth popups fail with auth/unauthorized-domain or COOP restrictions.
+    if (
+      host.endsWith('.itch.zone') ||
+      host.endsWith('.itch.io') ||
+      host.endsWith('.hwcdn.net') ||
+      window.location.protocol === 'file:'
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function mapFirebaseAuthError(err) {
   const code = String(err?.code || err?.message || '').toLowerCase();
-  if (code.includes('popup-blocked')) return 'Popup was blocked by your browser. Please allow popups and try again.';
-  if (code.includes('popup-closed-by-user')) return 'Sign-in window was closed before completing.';
+  if (code.includes('unauthorized-domain')) {
+    return 'Google Sign-In is unavailable on embedded game hosts. Your progress is automatically saved on this device!';
+  }
+  if (code.includes('operation-not-supported-in-this-environment')) {
+    return 'Embedded browser mode detected. Your progress is automatically saved locally on this device.';
+  }
+  if (code.includes('popup-blocked')) {
+    return 'Popup was blocked by your browser. Please allow popups or continue playing with automatic local save.';
+  }
+  if (code.includes('popup-closed-by-user') || code.includes('cancelled-popup-request')) {
+    return 'Sign-in window was closed before completing.';
+  }
+  if (code.includes('network-request-failed')) {
+    return 'Network error while signing in. Check your connection and try again.';
+  }
   if (code.includes('email-already-in-use') || code.includes('credential-already-in-use')) {
     return 'This account already exists — signing you into your existing cloud profile.';
   }
@@ -336,12 +368,17 @@ export function mapFirebaseAuthError(err) {
   if (code.includes('weak-password')) return 'Password must be at least 6 characters.';
   if (code.includes('invalid-email')) return 'Please enter a valid email address.';
   if (code.includes('operation-not-allowed')) {
-    return 'Enable this sign-in method in Firebase Console → Authentication → Sign-in method.';
+    return 'Google Sign-In is not enabled for this host yet. Your progress is saved locally on this device.';
   }
-  return err?.message || 'Authentication failed. Please try again.';
+  return 'Could not connect to Google right now. Your progress remains safely saved on this device.';
 }
 
 export async function signInPlayerWithGoogle() {
+  if (!isGoogleSignInSupportedEnvironment()) {
+    throw new Error(
+      'Google Sign-In is blocked inside itch.io iframes. Your coins, skins, level & face are saved automatically on this device!'
+    );
+  }
   const current = auth.currentUser;
   if (current && current.isAnonymous) {
     try {

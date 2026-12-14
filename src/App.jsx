@@ -16,7 +16,7 @@ import {
 import { soundEngine } from './audio/SoundEngine.js';
 import AccountModal from './components/AccountModal.jsx';
 import BladeFightLogo from './components/BladeFightLogo.jsx';
-import { CoinTreasuryBadge, GoldCoinIcon } from './components/CoinUI.jsx';
+import { CoinTreasuryBadge, GoldCoinIcon, WatchAdIcon } from './components/CoinUI.jsx';
 import DeathScreen from './components/DeathScreen.jsx';
 import FaceCustomizerModal from './components/FaceCustomizerModal.jsx';
 import GameCanvas from './components/GameCanvas.jsx';
@@ -60,6 +60,7 @@ import {
 import {
   getCartoonArenaPreviewUrl,
   getCartoonSwordPreviewUrl,
+  getCharacterFacePreviewUrl,
 } from './systems/CartoonArt.js';
 import {
   getCachedCustomFaceDataUrl,
@@ -364,7 +365,7 @@ export default function App() {
     window.__bfBootLoader?.setProgress?.(68, 'Loading player profile...');
     const bootSafetyTimer = setTimeout(() => {
       window.__bfBootLoader?.finish?.();
-    }, 3500);
+    }, 15000);
 
     (async () => {
       const [loaded] = await Promise.all([loadPlayerProfile(), soundEngine.restoreCustomMusic()]);
@@ -388,7 +389,6 @@ export default function App() {
       if (invite?.roomCode) {
         window.__bfBootLoader?.setProgress?.(88, `Joining room ${invite.roomCode}...`);
         await joinFriendInvite(invite, initialProfile);
-        window.__bfBootLoader?.finish?.();
       }
     })();
 
@@ -396,9 +396,6 @@ export default function App() {
       onUserChanged: (user) => {
         if (!mounted) return;
         syncWithAuthenticatedUser(user);
-      },
-      onAuthNotice: (msg) => {
-        if (mounted && msg) setInviteToast(msg);
       },
     });
 
@@ -475,10 +472,6 @@ export default function App() {
       if (result.leveledUp) {
         soundEngine.play('levelUp');
         handleBanner(`LEVEL UP! Lv.${result.newLevel} Reached!`);
-      } else if (result.newlyUnlocked?.length > 0) {
-        soundEngine.play('levelUp');
-        const ach = result.newlyUnlocked[0];
-        handleBanner(`Achievement: ${ach.name} (+${ach.rewardCoins} Coins)`);
       } else if (defaultBanner) {
         handleBanner(defaultBanner);
       }
@@ -649,10 +642,11 @@ export default function App() {
     mapId,
   });
 
-  // Fallback simulation with fake online players if WebSocket room fails
+  // Offline Solo simulation (runs locally at 60fps with zero server/network overhead)
   const startLocalOnlineFallback = useCallback(
     (mapId, overrideName) => {
-      multiplayerClient.leave();
+      multiplayerClient.leave(true);
+      boostRef.current = false;
       setIsMultiplayer(false);
       cancelRespawnCountdown();
       clearDeathDelay();
@@ -706,7 +700,19 @@ export default function App() {
     [profile, activeColorTheme, handleBanner, submitMatchStats, cancelRespawnCountdown, clearDeathDelay, triggerDelayedGameOver, handleMatchEnded]
   );
 
-  // Single-click Online Play (joins open online room or creates one filled with fake online players)
+  // Instant Offline Solo Play (never forces a multiplayer server room unless user creates/joins one)
+  const handlePlaySolo = () => {
+    if (joiningOnline) return;
+    soundEngine.unlock();
+    soundEngine.play('roomJoin');
+    cancelRespawnCountdown();
+    const playerName = commitPlayerName(nameInput);
+    const chosenMap = profileRef.current.selectedMap || selectedMap || 'deep_moss';
+    setSelectedMap(chosenMap);
+    startLocalOnlineFallback(chosenMap, playerName);
+  };
+
+  // Explicit Online Play (used only when rejoining/entering online multiplayer rooms)
   const handlePlayOnline = async () => {
     if (joiningOnline) return;
     soundEngine.unlock();
@@ -1140,6 +1146,11 @@ export default function App() {
                   const currentSkin = SWORD_SKINS.find((s) => s.id === profile.selectedSkin) || SWORD_SKINS[0];
                   const arenaPreviewUrl = getCartoonArenaPreviewUrl(currentMap.id);
                   const swordPreviewUrl = getCartoonSwordPreviewUrl(currentSkin.id);
+                  const facePreviewUrl = getCharacterFacePreviewUrl(
+                    profile.selectedCharacter,
+                    customFacePreview,
+                    Boolean(profile.customFace?.enabled && customFacePreview)
+                  );
 
                   return (
                     <div className="w-full grid grid-cols-3 gap-2 md:gap-3">
@@ -1154,8 +1165,12 @@ export default function App() {
                         aria-label="Choose Face"
                         className="cartoon-card group hover:bg-[#2F4168] rounded-2xl py-2 md:py-2.5 [@media(max-height:680px)]:py-1.5 px-2 flex flex-col items-center justify-center gap-1 cursor-pointer transition min-w-0"
                       >
-                        <span className="w-11 h-11 md:w-12 md:h-12 [@media(max-height:680px)]:w-9 [@media(max-height:680px)]:h-9 rounded-2xl overflow-hidden border-[2.5px] border-[#101521] bg-gradient-to-b from-[#FF8E2B] to-[#EA580C] flex items-center justify-center shadow-[0_2px_0_#0A0E17] group-hover:scale-105 transition-transform shrink-0">
-                          <Smile className="w-6 h-6 [@media(max-height:680px)]:w-5 [@media(max-height:680px)]:h-5 text-[#FFFDF7]" />
+                        <span className="w-11 h-11 md:w-12 md:h-12 [@media(max-height:680px)]:w-9 [@media(max-height:680px)]:h-9 rounded-2xl overflow-hidden border-[2.5px] border-[#101521] bg-[#141C2E] flex items-center justify-center p-1 shadow-[0_2px_0_#0A0E17] group-hover:scale-105 transition-transform shrink-0">
+                          {facePreviewUrl ? (
+                            <img src={facePreviewUrl} alt="" className="w-full h-full object-contain" />
+                          ) : (
+                            <Smile className="w-6 h-6 [@media(max-height:680px)]:w-5 [@media(max-height:680px)]:h-5 text-[#FFD426]" />
+                          )}
                         </span>
                         <span className="font-sans text-xs md:text-[13px] font-semibold text-[#FFFDF7] whitespace-nowrap leading-none">
                           Face
@@ -1239,7 +1254,7 @@ export default function App() {
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       e.currentTarget.blur();
-                      handlePlayOnline();
+                      handlePlaySolo();
                     }
                   }}
                   placeholder="Your Name"
@@ -1247,7 +1262,7 @@ export default function App() {
                 />
                 <button
                   type="button"
-                  onClick={handlePlayOnline}
+                  onClick={handlePlaySolo}
                   disabled={joiningOnline}
                   className="cartoon-btn h-11 md:h-12 [@media(max-height:680px)]:h-10 px-6 md:px-7 rounded-2xl bg-gradient-to-b from-[#FF8E2B] via-[#F97316] to-[#EA580C] text-[#FFFDF7] font-display font-bold text-base md:text-lg disabled:opacity-70 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 comic-stroke-sm"
                 >
@@ -1415,11 +1430,11 @@ export default function App() {
                     ''
                   );
                 }}
-                className="cartoon-btn-sm w-full h-10 md:h-11 [@media(max-height:680px)]:h-9 px-3 rounded-2xl bg-gradient-to-b from-[#FFD426] via-[#FBBF24] to-[#F59E0B] text-[#2E1900] font-display text-xs sm:text-sm md:text-base font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                className="cartoon-btn-sm w-full h-10 md:h-11 [@media(max-height:680px)]:h-9 px-3 rounded-2xl bg-gradient-to-b from-[#FFD426] via-[#FBBF24] to-[#F59E0B] text-[#2E1900] font-display text-xs sm:text-sm md:text-base font-bold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
               >
-                <Sparkles className="w-4 h-4 shrink-0" />
-                <GoldCoinIcon className="w-4 h-4 shrink-0" />
-                <span>Claim +250 Bonus Coins</span>
+                <WatchAdIcon className="w-5 h-5 shrink-0" />
+                <GoldCoinIcon className="w-5 h-5 shrink-0" />
+                <span>Watch Ad &amp; Earn 250 Coins</span>
               </button>
             </div>
           </main>
@@ -1451,6 +1466,8 @@ export default function App() {
           </div>
           <InGameHUD
             hud={hud}
+            profile={profile}
+            customFacePreview={customFacePreview}
             killFeed={killFeed}
             killConfirm={killConfirm}
             killerSpotlight={killerSpotlight}
@@ -1504,7 +1521,7 @@ export default function App() {
           adNotice={adNotice}
           onAutoRespawn={executeAutoRespawn}
           onWatchAdForCoins={handleDeathOptionalAd}
-          onPlayAgain={handlePlayOnline}
+          onPlayAgain={isMultiplayer ? handlePlayOnline : handlePlaySolo}
           onLeaveArena={handleLeaveMatch}
         />
       )}
@@ -1808,6 +1825,7 @@ export default function App() {
           profile={profile}
           authUser={authUser}
           cloudStatus={cloudStatus}
+          customFacePreview={customFacePreview}
           onAuthSynced={syncWithAuthenticatedUser}
           onClose={() => setActiveModal(null)}
         />

@@ -12,7 +12,6 @@ import {
   Layers,
   Lock,
   Medal,
-  MessageSquareQuote,
   Music,
   Play,
   RefreshCw,
@@ -36,8 +35,6 @@ import {
   GAME_MODES,
   SHOP_UPGRADES,
   SWORD_SKINS,
-  WEAPON_EVOLUTIONS,
-  WEAPON_TYPES,
 } from '../data/gameConfig.js';
 import {
   DEFAULT_DEATH_MESSAGE,
@@ -52,7 +49,7 @@ import { cacheCloudLeaderboard, getLeaderboardEntries } from '../data/LocalLeade
 import { computeLevelState, computePurchaseProgressionXp } from '../data/ProgressionSystem.js';
 import { subscribeLeaderboard } from '../firebase/playerSync.js';
 import { getCartoonArenaPreviewUrl, getCartoonSwordPreviewUrl } from '../systems/CartoonArt.js';
-import { CoinTreasuryBadge, GoldCoinIcon, GoldCoinStackIcon } from './CoinUI.jsx';
+import { CoinTreasuryBadge, GoldCoinIcon, GoldCoinStackIcon, WatchAdIcon } from './CoinUI.jsx';
 
 const ICON_MAP = {
   Award,
@@ -400,24 +397,10 @@ export function ArmoryAndTauntModal({
   onSelectSkin,
   onUnlockSkinWithCoins,
   onUnlockSkinWithAd,
-  onSaveDeathMessage,
   onOpenShop,
   onClose,
 }) {
-  const [tab, setTab] = useState('skins'); // 'skins' | 'weapons' | 'taunt'
-  const [draftMsg, setDraftMsg] = useState(profile.deathMessage || DEFAULT_DEATH_MESSAGE);
-  const [publicAnnounce, setPublicAnnounce] = useState(Boolean(profile.publicKillAnnounce));
-  const [savedNotice, setSavedNotice] = useState(false);
-
   const adProgress = profile.adProgress || {};
-
-  const handleSaveTaunt = () => {
-    const clean = sanitizeDeathMessage(draftMsg);
-    setDraftMsg(clean);
-    onSaveDeathMessage(clean, publicAnnounce);
-    setSavedNotice(true);
-    setTimeout(() => setSavedNotice(false), 1800);
-  };
 
   return (
     <ModalFrame
@@ -426,35 +409,12 @@ export function ArmoryAndTauntModal({
       headerRight={<BalanceBadges coins={profile.coins} onClickCoins={onOpenShop} />}
       onClose={onClose}
     >
-      <div className="cartoon-well flex gap-1.5 p-1.5 rounded-2xl mb-4">
-        {[
-          { id: 'skins', label: 'Skins', icon: Swords },
-          { id: 'weapons', label: 'Styles', icon: Flame },
-        ].map((t) => {
-          const Icon = t.icon;
-          return (
-            <button
-              key={t.id}
-              onClick={() => setTab(t.id)}
-              className={`flex-1 py-2 px-3 rounded-xl text-xs font-display font-bold transition cursor-pointer flex items-center justify-center gap-1.5 ${
-                tab === t.id ? 'cartoon-btn-sm bg-gradient-to-b from-[#FF8E2B] to-[#EA580C] text-[#FFFDF7]' : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5" />
-              <span>{t.label}</span>
-            </button>
-          );
-        })}
-      </div>
-
-      {tab === 'skins' && (
-        <>
-          {(hasAdblock || adNotice) && (
-            <div className="cartoon-card !bg-[#4A3012] mb-3 px-3 py-2 rounded-2xl text-xs font-bold text-amber-200 flex items-center gap-2">
-              <Tv className="w-4 h-4 shrink-0" />
-              <span>{hasAdblock ? 'AdBlocker ON' : adNotice}</span>
-            </div>
-          )}
+      {(hasAdblock || adNotice) && (
+        <div className="cartoon-card !bg-[#4A3012] mb-3 px-3 py-2 rounded-2xl text-xs font-bold text-amber-200 flex items-center gap-2">
+          <WatchAdIcon className="w-5 h-5 shrink-0" />
+          <span>{hasAdblock ? 'AdBlocker ON' : adNotice}</span>
+        </div>
+      )}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {SWORD_SKINS.map((skin) => {
               const unlocked = profile.unlockedSkins.includes(skin.id);
@@ -541,7 +501,7 @@ export function ArmoryAndTauntModal({
                           disabled={hasAdblock}
                           className="cartoon-btn-sm flex-1 py-1.5 px-2 rounded-xl bg-gradient-to-b from-[#38BDF8] to-[#0284C7] text-[#FFFDF7] text-xs font-bold disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap"
                         >
-                          <Tv className="w-3.5 h-3.5 shrink-0" />
+                          <WatchAdIcon className="w-4 h-4 shrink-0" />
                           <span>{hasAdblock ? 'Off' : adsNeeded > 1 ? `${adsWatched}/${adsNeeded}` : 'Ad'}</span>
                         </button>
                       )}
@@ -551,62 +511,6 @@ export function ArmoryAndTauntModal({
               );
             })}
           </div>
-        </>
-      )}
-
-      {tab === 'weapons' && (
-        <div className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            {WEAPON_TYPES.map((w) => (
-              <div key={w.id} className="cartoon-card rounded-2xl p-3 flex items-center justify-between gap-2.5">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <div
-                    className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border-2 border-[#101521]"
-                    style={{ backgroundColor: `${w.color}33` }}
-                  >
-                    <GameIcon name={w.icon} className="w-4 h-4" style={{ color: w.color }} />
-                  </div>
-                  <div className="text-sm font-extrabold text-[#FFFDF7] truncate">{w.name}</div>
-                </div>
-                <span className="cartoon-well px-2 py-0.5 rounded-lg text-[11px] font-mono-num font-extrabold shrink-0" style={{ color: w.color }}>
-                  {w.stat}
-                </span>
-              </div>
-            ))}
-          </div>
-          <div className="pt-2 border-t-2 border-[#101521]">
-            <h3 className="font-display text-sm font-bold text-[#FFD426] mb-2.5 flex items-center gap-1.5 comic-stroke-sm">
-              <Zap className="w-4 h-4" />
-              <span>Evolutions</span>
-            </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {WEAPON_EVOLUTIONS.map((ev) => (
-                <div key={ev.id} className="cartoon-card rounded-2xl p-3 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div
-                      className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border-2 border-[#101521]"
-                      style={{ backgroundColor: `${ev.color}33` }}
-                    >
-                      <GameIcon name={ev.icon} className="w-4 h-4" style={{ color: ev.color }} />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-sm font-extrabold text-[#FFFDF7] truncate">{ev.name}</div>
-                      <div className="flex items-center gap-1 text-[11px] text-[#FFD426] font-extrabold">
-                        <Swords className="w-3 h-3" />
-                        <span>+</span>
-                        <GameIcon name={ev.requires.includes('fire') ? 'Flame' : 'Zap'} className="w-3 h-3" />
-                      </div>
-                    </div>
-                  </div>
-                  <span className="cartoon-well px-2 py-0.5 rounded-lg text-[11px] font-mono-num font-extrabold text-[#FF8A1E] shrink-0">
-                    {ev.stat}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
     </ModalFrame>
   );
 }
@@ -670,7 +574,8 @@ export function ShopModal({
           disabled={hasAdblock}
           className="cartoon-btn w-full sm:w-auto px-5 h-12 rounded-2xl bg-gradient-to-b from-[#FFD426] via-[#FBBF24] to-[#F59E0B] text-[#2E1900] font-display font-bold text-sm sm:text-base disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center gap-2 shrink-0"
         >
-          <Tv className="w-4 h-4 shrink-0" />
+          <WatchAdIcon className="w-5 h-5 shrink-0" />
+          <GoldCoinIcon className="w-5 h-5 shrink-0" />
           <span>{hasAdblock ? 'AdBlocker ON' : 'Watch Ad & Earn 250 Coins'}</span>
         </button>
       </div>
@@ -782,7 +687,6 @@ const LEADERBOARD_TABS = [
   { id: 'totalKills', label: 'Player Skill', short: 'Skill', icon: Swords },
   { id: 'accountLevel', label: 'Level', short: 'Level', icon: Award },
   { id: 'bestScore', label: 'Best Score', short: 'Score', icon: Trophy },
-  { id: 'collectionValue', label: 'Collection', short: 'Vault', icon: ShoppingBag },
 ];
 
 export function LeaderboardModal({ profile, onClose }) {
@@ -824,22 +728,19 @@ export function LeaderboardModal({ profile, onClose }) {
   const userEntry = userRankIdx >= 0 ? entries[userRankIdx] : null;
   const userKills = Math.max(userEntry?.totalKills ?? 0, profile?.totalKills ?? 0);
   const userBestScore = Math.max(userEntry?.bestScore ?? 0, profile?.bestScore ?? 0);
-  const userCollection = Math.max(userEntry?.collectionValue ?? 0, profile?.collectionValue ?? 0);
 
   const getMetricDisplay = (e) => {
     if (!e) return '0';
     if (metric === 'accountLevel') return `Lv.${e.accountLevel ?? 1}`;
     if (metric === 'totalKills') return `${formatCoins(e.totalKills ?? 0)}`;
     if (metric === 'bestScore') return formatCoins(e.bestScore ?? 0);
-    if (metric === 'collectionValue') return formatCoins(e.collectionValue ?? 0);
     return formatCoins(e[metric] ?? 0);
   };
 
   const getFeaturedUserValue = () => {
     if (metric === 'accountLevel') return `Lv.${userLevelState.level}`;
     if (metric === 'totalKills') return formatCoins(userKills);
-    if (metric === 'bestScore') return formatCoins(userBestScore);
-    return formatCoins(userCollection);
+    return formatCoins(userBestScore);
   };
 
   const topThree = entries.slice(0, 3);
@@ -895,7 +796,7 @@ export function LeaderboardModal({ profile, onClose }) {
       maxW="max-w-2xl"
     >
       {/* Dynamic Metric Filter Tabs */}
-      <div className="cartoon-well grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 rounded-2xl mb-4">
+      <div className="cartoon-well grid grid-cols-3 gap-1 p-1 rounded-2xl mb-4">
         {LEADERBOARD_TABS.map((t) => {
           const Icon = t.icon;
           return (
@@ -916,7 +817,7 @@ export function LeaderboardModal({ profile, onClose }) {
         })}
       </div>
 
-      {/* Current Player Rank & 4-Stat Summary Banner */}
+      {/* Current Player Rank & 3-Stat Summary Banner */}
       <div className="cartoon-card !bg-gradient-to-r !from-[#311F47] !to-[#221936] rounded-3xl px-4 sm:px-5 py-3.5 mb-5 space-y-2.5">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -937,7 +838,7 @@ export function LeaderboardModal({ profile, onClose }) {
           </div>
         </div>
 
-        <div className="grid grid-cols-4 gap-1.5 pt-2 border-t border-white/10 text-center">
+        <div className="grid grid-cols-3 gap-1.5 pt-2 border-t border-white/10 text-center">
           <div className="cartoon-well rounded-xl py-1.5 px-1">
             <div className="text-[10px] font-bold text-slate-300 truncate">Player Skill</div>
             <div className="font-mono-num text-xs font-black text-[#FFFDF7] truncate">{formatCoins(userKills)}</div>
@@ -949,10 +850,6 @@ export function LeaderboardModal({ profile, onClose }) {
           <div className="cartoon-well rounded-xl py-1.5 px-1">
             <div className="text-[10px] font-bold text-slate-300 truncate">Best Score</div>
             <div className="font-mono-num text-xs font-black text-[#FF8A1E] truncate">{formatCoins(userBestScore)}</div>
-          </div>
-          <div className="cartoon-well rounded-xl py-1.5 px-1">
-            <div className="text-[10px] font-bold text-slate-300 truncate">Collection</div>
-            <div className="font-mono-num text-xs font-black text-[#FFD426] truncate">{formatCoins(userCollection)}</div>
           </div>
         </div>
       </div>
@@ -1010,30 +907,24 @@ export function LeaderboardModal({ profile, onClose }) {
                     </div>
                   </div>
 
-                  {/* All 4 Leaderboard Stats */}
-                  <div className="w-full grid grid-cols-2 gap-1.5 text-left">
-                    <div className="cartoon-well rounded-xl px-2 py-1">
-                      <div className="text-[9px] font-bold text-slate-400">Player Skill</div>
+                  {/* 3 Leaderboard Stats */}
+                  <div className="w-full grid grid-cols-3 gap-1.5 text-center">
+                    <div className="cartoon-well rounded-xl px-1.5 py-1">
+                      <div className="text-[9px] font-bold text-slate-400">Skill</div>
                       <div className="font-mono-num text-xs font-black text-[#FFFDF7] truncate">
                         {formatCoins(entry.totalKills ?? 0)}
                       </div>
                     </div>
-                    <div className="cartoon-well rounded-xl px-2 py-1">
+                    <div className="cartoon-well rounded-xl px-1.5 py-1">
                       <div className="text-[9px] font-bold text-slate-400">Level</div>
                       <div className="font-mono-num text-xs font-black text-[#38BDF8] truncate">
                         Lv.{entry.accountLevel ?? 1}
                       </div>
                     </div>
-                    <div className="cartoon-well rounded-xl px-2 py-1">
-                      <div className="text-[9px] font-bold text-slate-400">Best Score</div>
+                    <div className="cartoon-well rounded-xl px-1.5 py-1">
+                      <div className="text-[9px] font-bold text-slate-400">Best</div>
                       <div className="font-mono-num text-xs font-black text-[#FF8A1E] truncate">
                         {formatCoins(entry.bestScore ?? 0)}
-                      </div>
-                    </div>
-                    <div className="cartoon-well rounded-xl px-2 py-1">
-                      <div className="text-[9px] font-bold text-slate-400">Collection</div>
-                      <div className="font-mono-num text-xs font-black text-[#FFD426] truncate">
-                        {formatCoins(entry.collectionValue ?? 0)}
                       </div>
                     </div>
                   </div>
@@ -1079,7 +970,7 @@ export function LeaderboardModal({ profile, onClose }) {
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-4 gap-1.5 sm:gap-2 text-center shrink-0">
+                    <div className="grid grid-cols-3 gap-1.5 sm:gap-2 text-center shrink-0">
                       <div className="cartoon-well rounded-lg px-2 py-1">
                         <div className="text-[9px] font-bold text-slate-400">Skill</div>
                         <div className="font-mono-num text-[11px] font-black text-[#FFFDF7]">{formatCoins(e.totalKills ?? 0)}</div>
@@ -1091,10 +982,6 @@ export function LeaderboardModal({ profile, onClose }) {
                       <div className="cartoon-well rounded-lg px-2 py-1">
                         <div className="text-[9px] font-bold text-slate-400">Best</div>
                         <div className="font-mono-num text-[11px] font-black text-[#FF8A1E]">{formatCoins(e.bestScore ?? 0)}</div>
-                      </div>
-                      <div className="cartoon-well rounded-lg px-2 py-1">
-                        <div className="text-[9px] font-bold text-slate-400">Collection</div>
-                        <div className="font-mono-num text-[11px] font-black text-[#FFD426]">{formatCoins(e.collectionValue ?? 0)}</div>
                       </div>
                     </div>
                   </div>

@@ -165,7 +165,12 @@ export class ArenaScene extends Phaser.Scene {
     this.ambientMotes = [];
 
     if (typeof window !== 'undefined') {
-      window.__bfBootLoader?.finish?.();
+      window.__bfBootLoader?.setProgress?.(96, 'Rendering arena...');
+      this.events.once('postupdate', () => {
+        requestAnimationFrame(() => {
+          window.__bfBootLoader?.finish?.();
+        });
+      });
     }
 
     const isDemo = Boolean(this.bridge?.isDemo?.());
@@ -220,8 +225,8 @@ export class ArenaScene extends Phaser.Scene {
         const showThumbControl = isTouch || this._isTouchDevice || this._seenTouch || cssW <= 1180;
         if (isTouch) {
           this._seenTouch = true;
-          // On phone/touchscreens, keep the left side reserved for left-thumb Nitro and steer on the right side
-          if (pointer.x < cam.width * 0.42) return;
+          // On phone/touchscreens, keep the far-left edge reserved for left-thumb Nitro and steer freely on the right
+          if (pointer.x < cam.width * 0.30) return;
         } else if (pointer.rightButtonDown?.() || (pointer.button !== undefined && pointer.button !== 0)) {
           // Do not open virtual joystick on right-click (reserved for Nitro Boost)
           return;
@@ -658,7 +663,7 @@ export class ArenaScene extends Phaser.Scene {
     const isLocalSim = Boolean(localSim);
     this._syncPlayers(state, localId, dt, _time, stamp, vLeft, vRight, vTop, vBottom, normDx, normDy, isLocalSim, boostPressed);
     const activeBoss = this._syncEnemies(state, localId, dt, _time, stamp, vLeft, vRight, vTop, vBottom, isLocalSim);
-    this._syncOrbs(state, _time, stamp, vLeft, vRight, vTop, vBottom);
+    this._syncOrbs(state, _time, dt, stamp, vLeft, vRight, vTop, vBottom);
     this._syncProjectiles(state, stamp, vLeft, vRight, vTop, vBottom);
     this._updateScatterAnims(dt);
     this._renderNitroTrails(dt);
@@ -748,43 +753,61 @@ export class ArenaScene extends Phaser.Scene {
     const lpHud = state.players?.get(localId);
     const outZoneActive = Boolean(lpHud?.alive && (lpHud?.outsideZoneTimer || 0) > 0.01);
     const hudKey = lpHud ? `${lpHud.swordCount}|${lpHud.level}|${lpHud.accountLevel || 1}|${lpHud.alive}|${outZoneActive}` : '';
-    const emitInterval = isDemo ? 240 : outZoneActive ? 85 : 150;
+    const emitInterval = isDemo ? 240 : outZoneActive ? 85 : 115;
     if (lpHud && (_time - this.lastHudEmit > emitInterval || hudKey !== this._lastHudKey)) {
       this.lastHudEmit = _time;
       this._lastHudKey = hudKey;
       const lp = lpHud;
       if (lp) {
-        const roster = [];
-        state.players?.forEach((pl, pid) => {
-          roster.push({
-            id: pid,
-            name: pl.name || 'Warrior',
-            kills: pl.kills || 0,
-            level: pl.level || 1,
-            accountLevel: Math.max(1, Math.floor(Number(pl.accountLevel) || 1)),
-            alive: Boolean(pl.alive),
-            isLocal: pid === localId,
-            isKing: Boolean(pl.isKing),
-            isBot: Boolean(pl.isBot),
-          });
-        });
-        roster.sort(
-          (a, b) =>
-            (b.kills || 0) - (a.kills || 0) ||
-            Number(b.isLocal) - Number(a.isLocal) ||
-            Number(b.alive) - Number(a.alive)
-        );
-
+        const mySwords = Math.max(1, lp.swordCount || 1);
+        const myLevel = Math.max(1, lp.level || 1);
         let humanCount = 0;
         let aliveCount = 0;
-        state.players?.forEach((pl) => {
+        let friendCount = 0;
+        let enemyCount = 0;
+        const minimapDots = [];
+
+        state.players?.forEach((pl, pid) => {
           if (!pl.isBot) humanCount += 1;
-          if (pl.alive) aliveCount += 1;
+          if (!pl.alive) return;
+          aliveCount += 1;
+          if (pid === localId) return;
+          const isFriend = !pl.isBot;
+          if (isFriend) {
+            friendCount += 1;
+          } else {
+            enemyCount += 1;
+          }
+          const plSwords = Math.max(1, pl.swordCount || 1);
+          const plLvl = Math.max(1, pl.level || 1);
+          const isDanger = !isFriend && (plSwords > mySwords || plLvl > myLevel || Boolean(pl.isKing));
+          minimapDots.push({
+            x: Math.round(pl.x || 0),
+            y: Math.round(pl.y || 0),
+            kind: isFriend ? 'friend' : isDanger ? 'danger' : 'enemy',
+            isBoss: false,
+            isKing: Boolean(pl.isKing),
+          });
+        });
+
+        state.enemies?.forEach((en) => {
+          if ((en.hp ?? en.swordCount ?? 0) <= 0) return;
+          enemyCount += 1;
+          const eSwords = Math.max(1, en.swordCount || 1);
+          const isDanger = eSwords > mySwords || eSwords > myLevel || Boolean(en.isBoss) || Boolean(en.isKing);
+          minimapDots.push({
+            x: Math.round(en.x || 0),
+            y: Math.round(en.y || 0),
+            kind: isDanger ? 'danger' : 'enemy',
+            isBoss: Boolean(en.isBoss),
+            isKing: Boolean(en.isKing),
+          });
         });
 
         const outElapsed = lp.alive ? Math.max(0, lp.outsideZoneTimer || 0) : 0;
         const resolvedLocalThemeId = lp.colorTheme || this.bridge?.getColorTheme?.() || '';
         this.bridge?.onHudUpdate?.({
+          playerName: lp.name || 'Warrior',
           characterId: lp.characterId || 'crimson_knight',
           colorTheme: resolvedLocalThemeId,
           level: lp.level,
@@ -802,9 +825,11 @@ export class ArenaScene extends Phaser.Scene {
           swordCount: lp.swordCount,
           shieldCount: lp.shieldCount || 0,
           shieldTimer: Number((lp.shieldTimer || 0).toFixed(1)),
-          shieldMaxTimer: 7.0,
+          shieldMaxTimer: 6.0,
           speedBoostTimer: Number((lp.speedBoostTimer || 0).toFixed(1)),
-          speedBoostMaxTimer: 4.0,
+          speedBoostMaxTimer: 4.5,
+          magnetTimer: Number((lp.magnetTimer || 0).toFixed(1)),
+          magnetMaxTimer: 8.0,
           outsideZoneTimer: Number(outElapsed.toFixed(1)),
           outsideZoneRemaining: outElapsed > 0.01 ? Math.max(0, Number((5.0 - outElapsed).toFixed(1))) : 0,
           weaponsCsv: lp.weaponsCsv,
@@ -816,7 +841,17 @@ export class ArenaScene extends Phaser.Scene {
           isMultiplayer: !isLocalSim,
           humanCount,
           aliveCount,
-          players: roster,
+          friendCount,
+          enemyCount,
+          arenaRadius: ARENA_RADIUS,
+          minimap: {
+            local: {
+              x: Math.round(lp.x || 0),
+              y: Math.round(lp.y || 0),
+              alive: Boolean(lp.alive),
+            },
+            dots: minimapDots,
+          },
           matchTime: Math.floor(state.matchTime || 0),
           remainingTime: Math.max(0, Math.ceil(MATCH_DURATION_SECONDS - (state.matchTime || 0))),
           safeRadius: Math.round(state.safeRadius || ARENA_RADIUS),
@@ -992,12 +1027,14 @@ export class ArenaScene extends Phaser.Scene {
         pooled.body.setScale((p.scale || 1) * 0.5 * faceBoost);
         const isKing = Boolean(p.isKing);
         const isFriend = !isLocalSpawn && !p.isBot;
-        const nameColor = isLocalSpawn ? '#FDE047' : isKing ? '#FBBF24' : isFriend ? '#34D399' : '#F8FAFC';
-        pooled.nameTxt.setText(p.name || 'Warrior');
+        const displayName = String(p.name || 'Warrior').slice(0, 16);
+        const nameColor = isLocalSpawn ? '#FEF08A' : isFriend ? '#4ADE80' : isKing ? '#FBBF24' : '#F8FAFC';
+        pooled.nameTxt.setText(displayName);
         pooled.nameTxt.setColor(nameColor);
+        pooled.nameTxt.setVisible(true);
         pooled.crown.setVisible(isKing);
         const initialAccountLevel = Math.max(1, Math.floor(Number(p.accountLevel) || 1));
-        const badgeColor = isLocalSpawn ? '#FDE047' : isKing ? '#FBBF24' : isFriend ? '#67E8F9' : '#38BDF8';
+        const badgeColor = isLocalSpawn ? '#FDE047' : isKing ? '#FBBF24' : isFriend ? '#4ADE80' : '#38BDF8';
         pooled.lvlBadge.setText(`Lv.${initialAccountLevel}`);
         pooled.lvlBadge.setColor(badgeColor);
 
@@ -1030,6 +1067,7 @@ export class ArenaScene extends Phaser.Scene {
           nitroBlend: 0,
           wasNitro: false,
           wasPotion: false,
+          wasMagnet: false,
           hitFlashTimer: 0,
           hadHitFlash: false,
           lastMoveDirX: 0,
@@ -1047,8 +1085,10 @@ export class ArenaScene extends Phaser.Scene {
         if (view.container.visible) view.container.setVisible(false);
         view.nitroBlend = 0;
         view.wasNitro = false;
+        view.wasMagnet = false;
         view.nitroAura.setVisible(false);
         view.nitroFlame.setVisible(false);
+        view.magnetAura?.setVisible(false);
         view.shieldRing?.setVisible(false);
         view.speedAura?.setVisible(false);
         view.trailPoints.length = 0;
@@ -1067,8 +1107,10 @@ export class ArenaScene extends Phaser.Scene {
         view.nitroBlend = 0;
         view.wasNitro = false;
         view.wasPotion = false;
+        view.wasMagnet = false;
         view.nitroAura.setVisible(false);
         view.nitroFlame.setVisible(false);
+        view.magnetAura?.setVisible(false);
         view.shieldRing?.setVisible(false);
         view.speedAura?.setVisible(false);
         view.trailPoints.length = 0;
@@ -1121,16 +1163,17 @@ export class ArenaScene extends Phaser.Scene {
         view.lastLabelMult = bodyScale;
         view.lastZoomTextScale = zoomTextScale;
         view.lastSwordRange = sRange;
-        // Player Name snugly ABOVE face, Crown right above Name, Lv.1 snugly BELOW face
+        // Player name snugly ABOVE face, Crown above name if King, Lv.X snugly BELOW face
         const faceHalfH = 30 * bodyScale;
-        const nameY = -(faceHalfH + 9 * zoomTextScale);
-        const crownY = nameY - 19 * zoomTextScale;
-        const levelY = faceHalfH + 8 * zoomTextScale;
+        const nameY = -(faceHalfH + 11 * zoomTextScale);
+        const crownY = nameY - 17 * zoomTextScale;
+        const levelY = faceHalfH + 9 * zoomTextScale;
         view.lvlBaseY = levelY;
+        view.nameTxt.setVisible(true);
         view.nameTxt.setY(nameY);
+        view.nameTxt.setScale(zoomTextScale);
         view.crown?.setY(crownY);
         view.lvlBadge.setY(levelY);
-        view.nameTxt.setScale(zoomTextScale);
         view.lvlBadge.setScale(zoomTextScale);
       }
 
@@ -1143,18 +1186,16 @@ export class ArenaScene extends Phaser.Scene {
       const isKing = Boolean(p.isKing);
       const isBot = Boolean(p.isBot);
       const isFriend = !isLocal && !isBot;
+      const nextName = String(p.name || 'Warrior').slice(0, 16);
+      if (view.lastName !== nextName) {
+        view.lastName = nextName;
+        view.nameTxt.setText(nextName);
+      }
       if (view.lastIsKing !== isKing || view.lastIsBot !== isBot) {
         view.lastIsKing = isKing;
         view.lastIsBot = isBot;
         view.crown?.setVisible(isKing);
-        view.nameTxt.setColor(isLocal ? '#FDE047' : isKing ? '#FBBF24' : isFriend ? '#34D399' : '#F8FAFC');
-      }
-
-      const nextName = (p.name && String(p.name).trim()) || 'Warrior';
-      if (view.lastName !== nextName) {
-        view.lastName = nextName;
-        view.nameTxt.setText(nextName);
-        view.container.bringToTop(view.nameTxt);
+        view.nameTxt.setColor(isLocal ? '#FEF08A' : isFriend ? '#4ADE80' : isKing ? '#FBBF24' : '#F8FAFC');
       }
 
       if (!view.wasAlive && p.alive && p.isBot && !isLocal) {
@@ -1193,7 +1234,7 @@ export class ArenaScene extends Phaser.Scene {
         view.lastLevel = displayLevel;
         view.lvlBadge.setText(`Lv.${displayLevel}`);
       }
-      const nextBadgeColor = isLocal ? '#FDE047' : isKing ? '#FBBF24' : isFriend ? '#67E8F9' : '#38BDF8';
+      const nextBadgeColor = isLocal ? '#FDE047' : isFriend ? '#4ADE80' : isKing ? '#FBBF24' : '#38BDF8';
       if (view.lastBadgeColor !== nextBadgeColor) {
         view.lastBadgeColor = nextBadgeColor;
         view.lvlBadge.setColor(nextBadgeColor);
@@ -1239,6 +1280,31 @@ export class ArenaScene extends Phaser.Scene {
           view.shieldRing.setVisible(false);
         }
       }
+      const isMagnet = (p.magnetTimer || 0) > 0;
+      if (view.magnetAura) {
+        if (isMagnet) {
+          view.magnetAura.setVisible(true);
+          const mPulse = 0.94 + 0.085 * Math.sin(now * 0.012);
+          const mBlink = (p.magnetTimer || 0) <= 1.6 ? 0.42 + 0.45 * Math.sin(now * 0.028) : 0.88;
+          view.magnetAura.setScale(bodyScale * 0.86 * mPulse);
+          view.magnetAura.setAlpha(mBlink);
+          view.magnetAura.rotation += 2.1 * dt;
+        } else if (view.magnetAura.visible) {
+          view.magnetAura.setVisible(false);
+        }
+      }
+      if (isMagnet && !view.wasMagnet) {
+        this.transientRings.push({
+          x: view.container.x,
+          y: view.container.y,
+          r: 72 * pScale,
+          color: 0x38bdf8,
+          life: 0.28,
+          maxLife: 0.28,
+        });
+      }
+      view.wasMagnet = isMagnet;
+
       if (view.speedAura) {
         if (isPotion) {
           view.speedAura.setVisible(true);
@@ -1405,8 +1471,8 @@ export class ArenaScene extends Phaser.Scene {
         this._spawnLostSword(cx, cy, lostSw, skinKey, pScale, isLocal);
       }
       if (addedSword) {
-        if (view.crown) view.container.bringToTop(view.crown);
         view.container.bringToTop(view.nameTxt);
+        if (view.crown) view.container.bringToTop(view.crown);
         view.container.bringToTop(view.lvlBadge);
       }
 
@@ -1466,10 +1532,10 @@ export class ArenaScene extends Phaser.Scene {
         const eSwords = Math.max(0, e.swordCount ?? 1);
         const badgeColor = eSwords < localSwordCount ? '#4ADE80' : eSwords === localSwordCount ? '#FBBF24' : '#FB7185';
         const isKing = Boolean(e.isKing);
-        const enemyName = e.name || 'Guard';
+        const enemyName = String(e.name || 'Guard').slice(0, 16);
         pooled.nameTxt.setText(enemyName);
-        pooled.nameTxt.setColor(isKing || e.isBoss ? '#FBBF24' : '#FCA5A5');
-        pooled.nameTxt.setFontSize(e.isBoss ? '17px' : '14.5px');
+        pooled.nameTxt.setColor(e.isBoss ? '#FDE047' : isKing ? '#FBBF24' : '#FCA5A5');
+        pooled.nameTxt.setVisible(true);
         const baseLvlY = e.isBoss ? 54 : 42;
         pooled.lvlBadge.setY(baseLvlY);
         pooled.lvlBadge.setText(`Lv.${Math.max(1, eSwords)}`);
@@ -1544,11 +1610,12 @@ export class ArenaScene extends Phaser.Scene {
         view.lastLabelMult = eBodyScale;
         view.lastZoomTextScale = eZoomTextScale;
         const eFaceHalfH = (e.isBoss ? 34 : 30) * eBodyScale;
-        const eNameY = -(eFaceHalfH + 9 * eZoomTextScale);
+        const eNameY = -(eFaceHalfH + 11 * eZoomTextScale);
+        view.nameTxt.setVisible(true);
         view.nameTxt.setY(eNameY);
-        view.crown?.setY(eNameY - 19 * eZoomTextScale);
-        view.lvlBaseY = eFaceHalfH + 8 * eZoomTextScale;
         view.nameTxt.setScale(eZoomTextScale);
+        view.crown?.setY(eNameY - 17 * eZoomTextScale);
+        view.lvlBaseY = eFaceHalfH + 9 * eZoomTextScale;
         view.lvlBadge.setScale(eZoomTextScale);
       }
       view.lvlBadge.y = (view.lvlBaseY ?? (e.isBoss ? 44 : 38)) + Math.sin(now * 0.0042 + (view.lvlPhase || 0)) * 1.6;
@@ -1564,19 +1631,12 @@ export class ArenaScene extends Phaser.Scene {
       if (view.lastIsKing !== isKing) {
         view.lastIsKing = isKing;
         view.crown?.setVisible(isKing);
-        view.nameTxt.setColor(isKing || e.isBoss ? '#FBBF24' : '#FCA5A5');
       }
 
       const nextEnemyTex = this._resolveEnemyTextureKey(e, view.botFaceIdx);
       if (view.charTexKey !== nextEnemyTex && this.textures.exists(nextEnemyTex)) {
         view.charTexKey = nextEnemyTex;
         view.body.setTexture(nextEnemyTex);
-      }
-
-      const nextEnemyName = e.name || 'Guard';
-      if (view.lastName !== nextEnemyName) {
-        view.lastName = nextEnemyName;
-        view.nameTxt.setText(nextEnemyName);
       }
 
       const eSwords = Math.max(0, e.swordCount ?? 1);
@@ -1667,12 +1727,13 @@ export class ArenaScene extends Phaser.Scene {
     return activeBoss;
   }
 
-  _syncOrbs(state, timeMs, stamp, vLeft, vRight, vTop, vBottom) {
+  _syncOrbs(state, timeMs, dt, stamp, vLeft, vRight, vTop, vBottom) {
     const bobBase = timeMs * 0.005;
     const swordPulseBase = timeMs * 0.007;
     const hasScatterSpots = this.recentScatterSpots.length > 0;
     const now = hasScatterSpots ? performance.now() : 0;
     const { orbBoost, swordBoost } = this._mobileScales;
+    const orbFollowLerp = 1 - Math.exp(-22 * (dt || 0.016));
 
     state.orbs?.forEach((o, id) => {
       let item = this.orbViews.get(id);
@@ -1684,14 +1745,16 @@ export class ArenaScene extends Phaser.Scene {
             ? 'orb_shield'
             : o.kind === 'speed_potion'
             ? 'orb_speed_potion'
+            : o.kind === 'magnet'
+            ? 'orb_magnet'
             : o.kind === 'coin_large'
             ? 'orb_coin_large'
             : 'orb_coin';
-        const isPowerup = o.kind === 'shield' || o.kind === 'speed_potion';
+        const isPowerup = o.kind === 'shield' || o.kind === 'speed_potion' || o.kind === 'magnet';
         const depth = isPowerup ? 26 : o.kind === 'sword' ? 24 : 20;
         const img = this.orbPool.acquire(tex, o.x, o.y, depth);
         img.setScale(isPowerup ? 0.54 * orbBoost : o.kind === 'sword' ? 0.56 * swordBoost : 0.453 * orbBoost);
-        item = { img, stamp, kind: o.kind };
+        item = { img, stamp, kind: o.kind, renderX: o.x, renderY: o.y };
         this.orbViews.set(id, item);
       }
       item.stamp = stamp;
@@ -1710,19 +1773,41 @@ export class ArenaScene extends Phaser.Scene {
       const inView = !flyingToHere && o.x >= vLeft && o.x <= vRight && o.y >= vTop && o.y <= vBottom;
       if (!inView) {
         if (item.img.visible) item.img.setVisible(false);
+        item.renderX = o.x;
+        item.renderY = o.y;
         return;
       }
-      if (!item.img.visible) item.img.setVisible(true);
+      if (!item.img.visible) {
+        item.img.setVisible(true);
+        item.renderX = o.x;
+        item.renderY = o.y;
+      } else {
+        const dx = o.x - item.renderX;
+        const dy = o.y - item.renderY;
+        if (dx * dx + dy * dy > 260 * 260) {
+          item.renderX = o.x;
+          item.renderY = o.y;
+        } else if (dx * dx + dy * dy > 0.25) {
+          item.renderX += dx * orbFollowLerp;
+          item.renderY += dy * orbFollowLerp;
+        } else {
+          item.renderX = o.x;
+          item.renderY = o.y;
+        }
+      }
 
-      const phase = (o.x + o.y) * 0.01;
-      item.img.x = o.x;
-      item.img.y = o.y + Math.sin(bobBase + phase) * 3;
+      const phase = (item.renderX + item.renderY) * 0.01;
+      item.img.x = item.renderX;
+      item.img.y = item.renderY + Math.sin(bobBase + phase) * 3;
       if (item.kind === 'sword') {
         item.img.setScale((0.54 + Math.sin(swordPulseBase + phase) * 0.04) * swordBoost);
         item.img.rotation = Math.sin(bobBase + phase * 0.8) * 0.07;
-      } else if (item.kind === 'shield' || item.kind === 'speed_potion') {
+      } else if (item.kind === 'shield' || item.kind === 'speed_potion' || item.kind === 'magnet') {
         item.img.setScale((0.56 + Math.sin(swordPulseBase + phase) * 0.035) * orbBoost);
-        item.img.rotation = item.kind === 'speed_potion' ? Math.sin(bobBase * 0.8 + o.x * 0.01) * 0.06 : 0;
+        item.img.rotation =
+          item.kind === 'speed_potion' || item.kind === 'magnet'
+            ? Math.sin(bobBase * 0.8 + item.renderX * 0.01) * 0.07
+            : 0;
       } else {
         item.img.setScale((0.453 + Math.sin(swordPulseBase + phase * 1.5) * 0.028) * orbBoost);
       }
@@ -1816,7 +1901,14 @@ export class ArenaScene extends Phaser.Scene {
     let hasSwordTrails = false;
     state.players?.forEach((p) => {
       if (!p.alive) return;
-      if ((p.shieldCount > 0 && p.shieldTimer > 0) || p.speedBoostTimer > 0 || (p.spawnProtectTimer || 0) > 0) hasBuffTimers = true;
+      if (
+        (p.shieldCount > 0 && p.shieldTimer > 0) ||
+        p.speedBoostTimer > 0 ||
+        (p.magnetTimer || 0) > 0 ||
+        (p.spawnProtectTimer || 0) > 0
+      ) {
+        hasBuffTimers = true;
+      }
       if ((p.swordCount || 0) > 0 && (Math.abs(p.vx || 0) > 8 || Math.abs(p.vy || 0) > 8 || (p.swordSizeMult || 1) > 1.02)) {
         hasSwordTrails = true;
       }
@@ -1867,7 +1959,7 @@ export class ArenaScene extends Phaser.Scene {
       });
     }
 
-    // Sleek circular countdown arcs around active Shield / Speed Boost players
+    // Sleek circular countdown arcs around active Shield / Speed / Magnet players
     if (hasBuffTimers) {
       state.players?.forEach((p, pid) => {
         if (!p.alive) return;
@@ -1876,8 +1968,9 @@ export class ArenaScene extends Phaser.Scene {
         const cx = view.container.x;
         const cy = view.container.y;
         const sc = (p.scale || 1) * faceBoost;
-        const shPct = p.shieldCount > 0 && p.shieldTimer > 0 ? Math.max(0, Math.min(1, p.shieldTimer / 7.0)) : 0;
-        const spPct = p.speedBoostTimer > 0 ? Math.max(0, Math.min(1, p.speedBoostTimer / 4.0)) : 0;
+        const shPct = p.shieldCount > 0 && p.shieldTimer > 0 ? Math.max(0, Math.min(1, p.shieldTimer / 6.0)) : 0;
+        const spPct = p.speedBoostTimer > 0 ? Math.max(0, Math.min(1, p.speedBoostTimer / 4.5)) : 0;
+        const magPct = (p.magnetTimer || 0) > 0 ? Math.max(0, Math.min(1, p.magnetTimer / 8.0)) : 0;
         const protectPct = (p.spawnProtectTimer || 0) > 0 ? Math.max(0, Math.min(1, p.spawnProtectTimer / 2.0)) : 0;
 
         if (protectPct > 0) {
@@ -1912,6 +2005,15 @@ export class ArenaScene extends Phaser.Scene {
           this.fxGraphics.lineStyle(2.4, 0x34d399, 0.94);
           this.fxGraphics.beginPath();
           this.fxGraphics.arc(cx, cy, r, -HALF_PI, -HALF_PI + TWO_PI * spPct, false);
+          this.fxGraphics.strokePath();
+        }
+        if (magPct > 0) {
+          const r = (shPct > 0 || spPct > 0 ? 41 : 35) * sc;
+          this.fxGraphics.lineStyle(2.8, 0x0c4a6e, 0.55);
+          this.fxGraphics.strokeCircle(cx, cy, r);
+          this.fxGraphics.lineStyle(2.4, 0x38bdf8, 0.95);
+          this.fxGraphics.beginPath();
+          this.fxGraphics.arc(cx, cy, r, -HALF_PI, -HALF_PI + TWO_PI * magPct, false);
           this.fxGraphics.strokePath();
         }
       });
@@ -2162,12 +2264,12 @@ export class ArenaScene extends Phaser.Scene {
       const lbl = this.threatLabels[i];
       lbl.setVisible(true);
       lbl.setScale(arrowScale * (th.isFriend ? 0.94 : sz));
-      const labelPull = th.isFriend ? 28 : 22;
+      const labelPull = 22;
       lbl.setPosition(
         originX + Math.cos(ang) * (r - labelPull * arrowScale * sz),
         originY + Math.sin(ang) * (r - labelPull * arrowScale * sz)
       );
-      lbl.setText(th.isFriend ? `${th.name}\nLv.${th.lvl}` : `Lv.${th.lvl}`);
+      lbl.setText(th.isFriend && th.name ? `${th.name}\nLv.${th.lvl}` : `Lv.${th.lvl}`);
       lbl.setColor(th.isFriend ? '#4ADE80' : th.isKing ? '#FDE047' : th.isSearch ? '#7DD3FC' : '#FDA4AF');
     }
   }
@@ -2322,14 +2424,24 @@ export class ArenaScene extends Phaser.Scene {
   async _initBotRandomFacePool() {
     try {
       const canvases = await getBotRandomFaceCanvases(28);
-      if (!this.sys || this.sys.isDestroyed || !Array.isArray(canvases) || canvases.length === 0) return;
+      if (
+        !this.sys ||
+        this.sys.isDestroyed ||
+        !this.textures?.game?.renderer ||
+        !Array.isArray(canvases) ||
+        canvases.length === 0
+      ) {
+        return;
+      }
 
       for (let i = 0; i < canvases.length; i++) {
+        if (!this.sys || this.sys.isDestroyed || !this.textures?.game?.renderer) return;
         const key = `bot_face_${i}`;
         if (this.textures.exists(key)) {
           this.textures.remove(key);
         }
         const tex = this.textures.createCanvas(key, 128, 128);
+        if (!tex) continue;
         const ctx = tex.getContext();
         ctx.clearRect(0, 0, 128, 128);
         ctx.drawImage(canvases[i], 0, 0, 128, 128);
@@ -2494,18 +2606,19 @@ export class ArenaScene extends Phaser.Scene {
   }
 
   setCustomFaceTexture(dataUrl, enabled = true) {
-    if (!this.sys || this.sys.isDestroyed) return;
+    if (!this.sys || this.sys.isDestroyed || !this.textures?.game?.renderer) return;
     const token = ++this._customFaceToken;
     const active = Boolean(enabled && dataUrl);
     this._customFaceEnabled = active;
 
     const applyLocalTextureNow = () => {
+      if (!this.sys || this.sys.isDestroyed || !this.textures?.game?.renderer) return;
       const localSim = this.bridge?.getLocalSim?.();
       const localId = localSim ? localSim.localId : multiplayerClient.room?.sessionId;
       const state = localSim || multiplayerClient.room?.state;
       const lp = state?.players?.get(localId);
       const localView = this.playerViews.get(localId);
-      if (lp && localView) {
+      if (lp && localView && localView.body?.active) {
         const nextKey = this._resolvePlayerTextureKey(lp, localId, localId, localView.botFaceIdx);
         if (this.textures.exists(nextKey)) {
           localView.charTexKey = nextKey;
@@ -2528,12 +2641,20 @@ export class ArenaScene extends Phaser.Scene {
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
-      if (!this.sys || this.sys.isDestroyed || token !== this._customFaceToken) return;
+      if (
+        !this.sys ||
+        this.sys.isDestroyed ||
+        !this.textures?.game?.renderer ||
+        token !== this._customFaceToken
+      ) {
+        return;
+      }
       let tex = this.textures.exists('char_custom_local') ? this.textures.get('char_custom_local') : null;
       if (!tex || typeof tex.getContext !== 'function' || tex.width !== 128) {
         if (tex) this.textures.remove('char_custom_local');
         tex = this.textures.createCanvas('char_custom_local', 128, 128);
       }
+      if (!tex) return;
       const ctx = tex.getContext();
       ctx.clearRect(0, 0, 128, 128);
       ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';

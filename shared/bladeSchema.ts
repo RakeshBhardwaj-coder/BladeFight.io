@@ -76,6 +76,7 @@ export const PlayerState = schema(
     swordOrbitSpeed: t.float32().default(4.4),
     swordSizeMult: t.float32().default(1),
     swordDamage: t.uint16().default(24),
+    magnetTimer: t.float32().default(0),
   },
   'PlayerState'
 );

@@ -11,12 +11,30 @@
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600;700&family=JetBrains+Mono:wght@600;700;800&family=Nunito:wght@600;700;800;900&display=swap" rel="stylesheet" />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600;700&family=JetBrains+Mono:wght@600;700;800&family=Nunito:wght@600;700;800;900&display=swap"
+      rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
+    />
+    <noscript>
+      <link
+        href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600;700&family=JetBrains+Mono:wght@600;700;800&family=Nunito:wght@600;700;800;900&display=swap"
+        rel="stylesheet"
+      />
+    </noscript>
     <style>
+      html, body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        background: #0b0f17;
+      }
       #bf-boot-loader {
         position: fixed;
         inset: 0;
-        z-index: 99999;
+        z-index: 999999;
         display: flex;
         flex-direction: column;
         align-items: center;
@@ -24,8 +42,10 @@
         background: radial-gradient(circle at 50% 35%, #19263d 0%, #0b0f17 72%);
         color: #f8fafc;
         font-family: 'Fredoka', 'Nunito', system-ui, -apple-system, sans-serif;
-        transition: opacity 0.35s ease, visibility 0.35s ease;
+        transition: opacity 0.32s ease, visibility 0.32s ease;
         padding: 24px;
+        opacity: 1;
+        visibility: visible;
       }
       #bf-boot-loader.bf-boot-done {
         opacity: 0;
@@ -83,7 +103,7 @@
       }
       .bf-boot-fill {
         height: 100%;
-        width: 8%;
+        width: 10%;
         border-radius: 999px;
         background: linear-gradient(90deg, #f97316 0%, #facc15 52%, #34d399 100%);
         background-size: 200% 100%;
@@ -137,13 +157,13 @@
         </div>
         <div class="bf-boot-meta">
           <span id="bf-boot-label">Loading game engine...</span>
-          <span id="bf-boot-pct" class="bf-boot-pct">8%</span>
+          <span id="bf-boot-pct" class="bf-boot-pct">10%</span>
         </div>
       </div>
     </div>
     <script>
       (function () {
-        var pct = 8;
+        var pct = 10;
         var finished = false;
         var fill = document.getElementById('bf-boot-fill');
         var label = document.getElementById('bf-boot-label');
@@ -158,18 +178,25 @@
           if (nextLabel && label) label.textContent = nextLabel;
         }
 
-        // Smoothly progress while large bundles download on itch.io / web hosts
+        // Smoothly progress while bundles download on itch.io / web hosts
         var timer = window.setInterval(function () {
           if (finished) {
             window.clearInterval(timer);
             return;
           }
-          if (pct < 38) {
-            apply(pct + 4, 'Downloading arena bundle...');
-          } else if (pct < 62) {
+          if (pct < 42) {
+            apply(pct + 3, 'Downloading arena assets...');
+          } else if (pct < 72) {
             apply(pct + 2, 'Preparing blades & graphics...');
+          } else if (pct < 90) {
+            apply(pct + 1, 'Starting arena engine...');
           }
-        }, 160);
+        }, 180);
+
+        // Ultimate safety guard so the loader never gets permanently stuck
+        var fallbackTimer = window.setTimeout(function () {
+          if (!finished) window.__bfBootLoader.finish();
+        }, 18000);
 
         window.__bfBootLoader = {
           setProgress: function (nextPct, nextLabel) {
@@ -179,15 +206,16 @@
             if (finished) return;
             finished = true;
             window.clearInterval(timer);
+            window.clearTimeout(fallbackTimer);
             apply(100, 'Arena ready!');
             window.setTimeout(function () {
               if (root) {
                 root.classList.add('bf-boot-done');
                 window.setTimeout(function () {
                   if (root && root.parentNode) root.parentNode.removeChild(root);
-                }, 400);
+                }, 360);
               }
-            }, 180);
+            }, 160);
           }
         };
       })();

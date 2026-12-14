@@ -143,29 +143,86 @@ export function clearBrowserRoomUrl() {
 }
 
 export async function copyTextToClipboard(text) {
-  if (!text || typeof navigator === 'undefined') return false;
+  const value = String(text ?? '');
+  if (!value) return false;
+
+  // 1. Synchronous execCommand('copy') FIRST while transient user activation is guaranteed
+  // (Crucial inside itch.io / html-classic.itch.zone iframes where async clipboard.writeText rejects and drops user gesture)
+  if (typeof document !== 'undefined' && document.body) {
+    let el = null;
+    const prevActive = document.activeElement;
+    try {
+      el = document.createElement('textarea');
+      el.value = value;
+      el.setAttribute('aria-hidden', 'true');
+      el.tabIndex = -1;
+      el.style.position = 'fixed';
+      el.style.top = '0';
+      el.style.left = '0';
+      el.style.width = '2em';
+      el.style.height = '2em';
+      el.style.padding = '0';
+      el.style.border = 'none';
+      el.style.outline = 'none';
+      el.style.boxShadow = 'none';
+      el.style.background = 'transparent';
+      el.style.opacity = '0.01';
+      el.style.fontSize = '16px';
+      el.style.zIndex = '2147483647';
+      document.body.appendChild(el);
+
+      el.focus({ preventScroll: true });
+      el.select();
+      el.setSelectionRange(0, value.length);
+
+      let ok = false;
+      try {
+        ok = document.execCommand('copy');
+      } catch {
+        ok = false;
+      }
+
+      if (!ok && typeof window !== 'undefined' && window.getSelection && document.createRange) {
+        try {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          const sel = window.getSelection();
+          sel?.removeAllRanges();
+          sel?.addRange(range);
+          el.setSelectionRange(0, value.length);
+          ok = document.execCommand('copy');
+          sel?.removeAllRanges();
+        } catch {
+          ok = false;
+        }
+      }
+
+      if (ok) return true;
+    } catch {
+      // Fall through to async Clipboard API
+    } finally {
+      if (el && el.parentNode) {
+        el.parentNode.removeChild(el);
+      }
+      if (prevActive && typeof prevActive.focus === 'function') {
+        try {
+          prevActive.focus({ preventScroll: true });
+        } catch {}
+      }
+    }
+  }
+
+  // 2. Async Clipboard API fallback (works on secure top-level origins / granted iframes)
   try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(value);
       return true;
     }
   } catch {
-    // Fallback below
+    // Blocked by iframe Permissions-Policy or browser privacy settings
   }
-  try {
-    const el = document.createElement('textarea');
-    el.value = text;
-    el.setAttribute('readonly', '');
-    el.style.position = 'fixed';
-    el.style.left = '-9999px';
-    document.body.appendChild(el);
-    el.select();
-    const ok = document.execCommand('copy');
-    document.body.removeChild(el);
-    return ok;
-  } catch {
-    return false;
-  }
+
+  return false;
 }
 
 export async function shareOrCopyInviteLink({ roomCode, mapId, title = 'Join my BladeFight Match!' }) {
