@@ -1,12 +1,12 @@
 {
-  "projectId": "gen-lang-client-0662908161",
-  "appId": "1:302509192782:web:f3718e41a4d827e693351f",
-  "apiKey": "AIzaSyD5khii6YhdLbMljd3GPuHYBCfeIBXvVko",
-  "authDomain": "gen-lang-client-0662908161.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-2926ea80-e488-4f89-9716-723f99968d76",
-  "storageBucket": "gen-lang-client-0662908161.firebasestorage.app",
-  "messagingSenderId": "302509192782",
-  "measurementId": "",
+  "projectId": "playbladefight",
+  "appId": "1:181727324504:web:313263e1019d4efa625d2d",
+  "apiKey": "AIzaSyBjnXF7rv1kaMUCMSl4wnk8EiqiXwrSeLs",
+  "authDomain": "playbladefight.firebaseapp.com",
+  "firestoreDatabaseId": "",
+  "storageBucket": "playbladefight.firebasestorage.app",
+  "messagingSenderId": "181727324504",
+  "measurementId": "G-X4X88HGY4S",
   "oAuthClientId": "302509192782-4u0n6168e35tsmakqajjm3qnnnft9g0m.apps.googleusercontent.com",
   "recaptchaSiteKey": ""
 }

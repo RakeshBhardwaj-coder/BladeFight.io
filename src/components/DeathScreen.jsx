@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Clock, Crosshair, Crown, Flame, LogOut, Play, Skull, Trophy, Zap } from 'lucide-react';
-import { GoldCoinIcon, WatchAdIcon } from './CoinUI.jsx';
+import { GoldCoinIcon } from './CoinUI.jsx';
 import { CHARACTERS } from '../data/gameConfig.js';
 import { getCharacterFacePreviewUrl } from '../systems/CartoonArt.js';
 import { DEFAULT_DEATH_MESSAGE } from '../utils/sanitize.js';
@@ -17,10 +17,8 @@ export default function DeathScreen({
   bestScore,
   deathCount = 1,
   autoRespawnPaused = false,
-  hasAdblock = false,
   adNotice = '',
   onAutoRespawn,
-  onWatchAdForCoins,
   onPlayAgain,
   onLeaveArena,
   gamepadConnected = false,
@@ -42,13 +40,11 @@ export default function DeathScreen({
     onAutoRespawnRef.current?.();
   };
 
-  // Reset brisk automatic respawn countdown on each new death
   useEffect(() => {
     respawnFiredRef.current = false;
     setSecondsLeft(autoRespawnSec);
   }, [deathData, autoRespawnSec]);
 
-  // Space / Enter keyboard shortcut for instant zero-friction respawn (never auto-skips Winner Panel)
   useEffect(() => {
     if (!shouldAutoRespawn || autoRespawnPaused || !RESPAWN_TUNING.INSTANT_RESPAWN_ENABLED) return undefined;
     const onKeyDown = (e) => {
@@ -64,7 +60,6 @@ export default function DeathScreen({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [shouldAutoRespawn, autoRespawnPaused]);
 
-  // Run brisk automatic respawn countdown (pauses while ad is open; NEVER runs on Match End / Winner Panel)
   useEffect(() => {
     if (!shouldAutoRespawn || autoRespawnPaused) return undefined;
     if (secondsLeft <= 0) {
@@ -87,7 +82,6 @@ export default function DeathScreen({
   const isNewRecord = (deathData.score || 0) > (bestScore || 0);
   const topStandings = Array.isArray(deathData.standings) ? deathData.standings.slice(0, 3) : [];
   const winnerDisplayName = deathData.winnerName || 'Blade Champion';
-  const showOptionalAd = shouldAutoRespawn && deathCount >= 2 && deathCount % 2 === 0 && !hasAdblock;
 
   return (
     <div className="fixed inset-0 z-50 bg-[#090D16]/88 backdrop-blur-md flex items-center justify-center p-2 sm:p-4 overflow-hidden">
@@ -325,10 +319,10 @@ export default function DeathScreen({
                   <div className="cartoon-card !bg-gradient-to-b !from-[#1A3B31] !to-[#112620] !border-[#34D399] rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2.5">
                     <div className="text-left min-w-0">
                       <div className="font-display text-sm font-bold text-[#FFFDF7] comic-stroke-sm">
-                        {autoRespawnPaused ? 'Bonus Ad Active' : 'Respawning Automatically'}
+                        Respawning Automatically
                       </div>
                       <div className="text-[11px] font-bold text-[#A7F3D0]">
-                        {autoRespawnPaused ? 'Respawning right after reward' : 'Jumping back into battle'}
+                        Jumping back into battle
                       </div>
                     </div>
                     <div className="w-10 h-10 rounded-xl bg-gradient-to-b from-[#FFD426] to-[#F59E0B] border-[2.5px] border-[#101521] flex items-center justify-center shrink-0">
@@ -337,18 +331,6 @@ export default function DeathScreen({
                       </span>
                     </div>
                   </div>
-                )}
-
-                {showOptionalAd && onWatchAdForCoins && (
-                  <button
-                    type="button"
-                    onClick={onWatchAdForCoins}
-                    className="cartoon-btn w-full py-2.5 [@media(max-height:560px)]:py-2 px-3 rounded-2xl bg-gradient-to-b from-[#38BDF8] to-[#0284C7] text-[#FFFDF7] font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <WatchAdIcon className="w-4 h-4 shrink-0" />
-                    <GoldCoinIcon className="w-4 h-4 shrink-0" />
-                    <span>Watch Ad +250 Coins</span>
-                  </button>
                 )}
 
                 <button

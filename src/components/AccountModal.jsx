@@ -5,8 +5,10 @@ import {
   Cloud,
   Copy,
   HardDrive,
+  KeyRound,
   LogIn,
   LogOut,
+  Mail,
   ShieldCheck,
   User,
   X,
@@ -14,6 +16,8 @@ import {
 import { computeLevelState } from '../data/ProgressionSystem.js';
 import {
   isGoogleSignInSupportedEnvironment,
+  loginPlayerWithEmail,
+  registerPlayerWithEmail,
   signInPlayerWithGoogle,
   signOutPlayerAccount,
 } from '../firebase/playerSync.js';
@@ -33,6 +37,11 @@ export default function AccountModal({
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
   const [copiedUid, setCopiedUid] = useState(false);
+
+  const [authTab, setAuthTab] = useState('google'); // 'google' | 'signin' | 'signup'
+  const [emailInput, setEmailInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [usernameInput, setUsernameInput] = useState(profile?.username || '');
 
   const levelState = useMemo(() => computeLevelState(profile?.xp || 0), [profile?.xp]);
   const displayLevel = Math.max(1, Number(profile?.accountLevel) || 1, levelState.level);
@@ -75,6 +84,40 @@ export default function AccountModal({
       );
     } catch (err) {
       setErrorMsg(err?.message || 'Could not sign in with Google right now.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleEmailSignIn = async (e) => {
+    e.preventDefault();
+    if (busy || !emailInput || !passwordInput) return;
+    setBusy(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const res = await loginPlayerWithEmail(emailInput, passwordInput);
+      await onAuthSynced?.(res.user);
+      setSuccessMsg('Signed in successfully! Cloud sync active.');
+    } catch (err) {
+      setErrorMsg(err?.message || 'Could not sign in with email and password.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleEmailSignUp = async (e) => {
+    e.preventDefault();
+    if (busy || !emailInput || !passwordInput) return;
+    setBusy(true);
+    setErrorMsg('');
+    setSuccessMsg('');
+    try {
+      const res = await registerPlayerWithEmail(emailInput, passwordInput, usernameInput || profile?.username);
+      await onAuthSynced?.(res.user);
+      setSuccessMsg('Account created successfully! Cloud sync active.');
+    } catch (err) {
+      setErrorMsg(err?.message || 'Could not create account with email and password.');
     } finally {
       setBusy(false);
     }
@@ -228,7 +271,7 @@ export default function AccountModal({
           </div>
 
           {/* Account Sync / Save Card */}
-          <div className="cartoon-card rounded-3xl p-4 sm:p-5 space-y-3">
+          <div className="cartoon-card rounded-3xl p-4 sm:p-5 space-y-4">
             {!isGuest && authUser ? (
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-center gap-3 min-w-0">
@@ -254,39 +297,167 @@ export default function AccountModal({
                   <span>Sign Out</span>
                 </button>
               </div>
-            ) : googleSupported ? (
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <h3 className="font-display text-base font-bold text-[#FFFDF7] comic-stroke-sm">
-                    Cloud Backup (Optional)
-                  </h3>
-                  <p className="text-xs text-slate-300 font-bold mt-0.5">
-                    Sign in with Google to sync your coins, custom face, skins, and level across devices.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleGoogleSignIn}
-                  disabled={busy}
-                  className="cartoon-btn-sm px-5 py-2.5 rounded-2xl bg-[#FFFDF7] hover:bg-slate-100 text-[#101521] text-xs font-display font-bold flex items-center justify-center gap-2 cursor-pointer shrink-0 disabled:opacity-50"
-                >
-                  <LogIn className="w-4 h-4 text-[#EA580C]" />
-                  <span>{busy ? 'Connecting...' : 'Sign in with Google'}</span>
-                </button>
-              </div>
             ) : (
-              <div className="flex items-center gap-3">
-                <div className="w-11 h-11 rounded-2xl bg-[#143025] border-2 border-[#34D399] flex items-center justify-center text-[#34D399] shrink-0">
-                  <ShieldCheck className="w-6 h-6" />
+              <div className="space-y-3">
+                {/* Auth Method Tabs */}
+                <div className="grid grid-cols-3 gap-1.5 cartoon-well p-1 rounded-2xl">
+                  <button
+                    type="button"
+                    onClick={() => setAuthTab('google')}
+                    className={`py-1.5 rounded-xl text-xs font-display font-bold transition-all cursor-pointer ${
+                      authTab === 'google' ? 'bg-[#38BDF8] text-[#082032] shadow' : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Google
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAuthTab('signin')}
+                    className={`py-1.5 rounded-xl text-xs font-display font-bold transition-all cursor-pointer ${
+                      authTab === 'signin' ? 'bg-[#34D399] text-[#072617] shadow' : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Sign In
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAuthTab('signup')}
+                    className={`py-1.5 rounded-xl text-xs font-display font-bold transition-all cursor-pointer ${
+                      authTab === 'signup' ? 'bg-[#FFD426] text-[#2E1900] shadow' : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    Sign Up
+                  </button>
                 </div>
-                <div className="min-w-0">
-                  <div className="text-sm font-extrabold text-[#FFFDF7]">
-                    Automatic Progress Saving Enabled
+
+                {authTab === 'google' && googleSupported && (
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+                    <div>
+                      <h3 className="font-display text-base font-bold text-[#FFFDF7] comic-stroke-sm">
+                        Google Cloud Sync
+                      </h3>
+                      <p className="text-xs text-slate-300 font-bold mt-0.5">
+                        Sign in with Google to sync your coins, face, skins, and level across devices.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleGoogleSignIn}
+                      disabled={busy}
+                      className="cartoon-btn-sm px-5 py-2.5 rounded-2xl bg-[#FFFDF7] hover:bg-slate-100 text-[#101521] text-xs font-display font-bold flex items-center justify-center gap-2 cursor-pointer shrink-0 disabled:opacity-50"
+                    >
+                      <LogIn className="w-4 h-4 text-[#EA580C]" />
+                      <span>{busy ? 'Connecting...' : 'Sign in with Google'}</span>
+                    </button>
                   </div>
-                  <div className="text-xs font-bold text-slate-300 mt-0.5">
-                    Your coins, custom face, unlocked swords, and level are saved automatically on this browser.
-                  </div>
-                </div>
+                )}
+
+                {authTab === 'signin' && (
+                  <form onSubmit={handleEmailSignIn} className="space-y-3 pt-1">
+                    <div>
+                      <label className="block text-[11px] font-extrabold text-slate-300 uppercase tracking-wider mb-1">
+                        Email Address
+                      </label>
+                      <div className="relative flex items-center">
+                        <Mail className="absolute left-3 w-4 h-4 text-slate-400" />
+                        <input
+                          type="email"
+                          required
+                          value={emailInput}
+                          onChange={(e) => setEmailInput(e.target.value)}
+                          placeholder="warrior@example.com"
+                          className="w-full cartoon-well rounded-xl pl-9 pr-3 py-2 text-xs font-bold text-[#FFFDF7] placeholder:text-slate-500 focus:outline-none focus:border-[#34D399]"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-extrabold text-slate-300 uppercase tracking-wider mb-1">
+                        Password
+                      </label>
+                      <div className="relative flex items-center">
+                        <KeyRound className="absolute left-3 w-4 h-4 text-slate-400" />
+                        <input
+                          type="password"
+                          required
+                          value={passwordInput}
+                          onChange={(e) => setPasswordInput(e.target.value)}
+                          placeholder="••••••••"
+                          className="w-full cartoon-well rounded-xl pl-9 pr-3 py-2 text-xs font-bold text-[#FFFDF7] placeholder:text-slate-500 focus:outline-none focus:border-[#34D399]"
+                        />
+                      </div>
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="cartoon-btn-sm w-full py-2.5 rounded-2xl bg-[#34D399] hover:bg-[#2fe6a4] text-[#072617] text-xs font-display font-bold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                    >
+                      <LogIn className="w-4 h-4" />
+                      <span>{busy ? 'Signing In...' : 'Sign In with Email'}</span>
+                    </button>
+                  </form>
+                )}
+
+                {authTab === 'signup' && (
+                  <form onSubmit={handleEmailSignUp} className="space-y-3 pt-1">
+                    <div>
+                      <label className="block text-[11px] font-extrabold text-slate-300 uppercase tracking-wider mb-1">
+                        Player Name
+                      </label>
+                      <div className="relative flex items-center">
+                        <User className="absolute left-3 w-4 h-4 text-slate-400" />
+                        <input
+                          type="text"
+                          required
+                          value={usernameInput}
+                          onChange={(e) => setUsernameInput(e.target.value)}
+                          placeholder="BladeMaster"
+                          className="w-full cartoon-well rounded-xl pl-9 pr-3 py-2 text-xs font-bold text-[#FFFDF7] placeholder:text-slate-500 focus:outline-none focus:border-[#FFD426]"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-extrabold text-slate-300 uppercase tracking-wider mb-1">
+                        Email Address
+                      </label>
+                      <div className="relative flex items-center">
+                        <Mail className="absolute left-3 w-4 h-4 text-slate-400" />
+                        <input
+                          type="email"
+                          required
+                          value={emailInput}
+                          onChange={(e) => setEmailInput(e.target.value)}
+                          placeholder="warrior@example.com"
+                          className="w-full cartoon-well rounded-xl pl-9 pr-3 py-2 text-xs font-bold text-[#FFFDF7] placeholder:text-slate-500 focus:outline-none focus:border-[#FFD426]"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-extrabold text-slate-300 uppercase tracking-wider mb-1">
+                        Password (6+ chars)
+                      </label>
+                      <div className="relative flex items-center">
+                        <KeyRound className="absolute left-3 w-4 h-4 text-slate-400" />
+                        <input
+                          type="password"
+                          required
+                          minLength={6}
+                          value={passwordInput}
+                          onChange={(e) => setPasswordInput(e.target.value)}
+                          placeholder="••••••••"
+                          className="w-full cartoon-well rounded-xl pl-9 pr-3 py-2 text-xs font-bold text-[#FFFDF7] placeholder:text-slate-500 focus:outline-none focus:border-[#FFD426]"
+                        />
+                      </div>
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="cartoon-btn-sm w-full py-2.5 rounded-2xl bg-[#FFD426] hover:bg-[#f6cb12] text-[#2E1900] text-xs font-display font-bold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+                    >
+                      <LogIn className="w-4 h-4" />
+                      <span>{busy ? 'Creating Account...' : 'Create Account & Sign Up'}</span>
+                    </button>
+                  </form>
+                )}
               </div>
             )}
 
