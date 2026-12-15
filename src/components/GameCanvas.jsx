@@ -8,6 +8,7 @@ const GameCanvas = memo(function GameCanvas({
   localSimRef,
   boostRef,
   colorThemeRef,
+  accountLevelRef,
   customFaceEnabled = true,
   reducedParticles,
   orientationPref,
@@ -65,6 +66,7 @@ const GameCanvas = memo(function GameCanvas({
       getLocalSim: () => localSimRef.current,
       getBoost: () => Boolean(boostRef?.current),
       getColorTheme: () => colorThemeRef?.current || '',
+      getAccountLevel: () => Math.max(1, Math.floor(Number(accountLevelRef?.current || 1))),
       isReducedParticles: () => reducedParticles,
       attachScene: (scene) => {
         sceneRef.current = scene;

@@ -18,7 +18,6 @@ import {
   SHARED_TICK_RATE,
   SHARED_TWO_PI,
   applyBladeMovement,
-  evaluateBladeInteraction,
   type ArenaPhysicsConfig,
   type BladeInputCommand,
 } from '../../shared/bladePhysics.ts';
@@ -102,6 +101,7 @@ interface FighterMeta {
   botBoostTimer: number;
   botAttackTimer: number;
   lastInputCmd: BladeInputCommand;
+  lastInputAtMs: number;
 }
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -255,7 +255,20 @@ export class BladeRoom extends Room<{
     this.onMessage('update_account_level', (client, payload: any) => {
       const p = this.state.players.get(client.sessionId);
       if (!p || !payload) return;
-      p.accountLevel = Math.max(1, Math.min(200, Math.floor(Number(payload.accountLevel) || 1)));
+      const incoming = Math.max(1, Math.min(200, Math.floor(Number(payload.accountLevel) || 1)));
+      p.accountLevel = Math.max(p.accountLevel || 1, incoming);
+    });
+
+    this.onMessage('update_name', (client, payload: any) => {
+      const p = this.state.players.get(client.sessionId);
+      if (!p || !payload || typeof payload.username !== 'string') return;
+      const clean = sanitizeUsername(payload.username);
+      if (!clean) return;
+      p.name = clean;
+      if (this.state.hostId === client.sessionId) {
+        this.hostName = clean;
+        void this.syncMatchmakingMetadata();
+      }
     });
 
     this.onMessage('choose_perk', (client, payload: any) => {
@@ -457,6 +470,7 @@ export class BladeRoom extends Room<{
       botBoostTimer: 0,
       botAttackTimer: 0.8 + Math.random() * 1.5,
       lastInputCmd: { ...EMPTY_INPUT },
+      lastInputAtMs: 0,
     });
     this.recalcPlayerScale(p, id);
 
@@ -578,8 +592,47 @@ export class BladeRoom extends Room<{
   }
 
   private seedInitialOrbs(count: number) {
+    // Guarantee abundant power-up bottles across the arena from the very first frame
+    for (let i = 0; i < 6; i++) this.spawnRandomOrb('speed_potion');
+    for (let i = 0; i < 6; i++) this.spawnRandomOrb('shield');
+    for (let i = 0; i < 5; i++) this.spawnRandomOrb('magnet');
     for (let i = 0; i < count; i++) {
       this.spawnRandomOrb();
+    }
+  }
+
+  private maintainPowerupBottles() {
+    let shieldCount = 0;
+    let speedCount = 0;
+    let magnetCount = 0;
+    const safeLimit = Math.max(240, (this.state.safeRadius || ARENA_RADIUS) - 80);
+    const safeLimitSq = safeLimit * safeLimit;
+
+    for (const orb of this.state.orbs.values()) {
+      const isBottle = orb.kind === 'shield' || orb.kind === 'speed_potion' || orb.kind === 'magnet';
+      if (isBottle && orb.x * orb.x + orb.y * orb.y > safeLimitSq) {
+        // Relocate bottles inside the shrinking safe zone instead of losing them
+        const ang = Math.random() * SHARED_TWO_PI;
+        const dist = 120 + Math.sqrt(Math.random()) * Math.max(80, safeLimit - 140);
+        orb.x = Math.fround(Math.cos(ang) * dist);
+        orb.y = Math.fround(Math.sin(ang) * dist);
+      }
+      if (orb.kind === 'shield') shieldCount += 1;
+      else if (orb.kind === 'speed_potion') speedCount += 1;
+      else if (orb.kind === 'magnet') magnetCount += 1;
+    }
+
+    while (speedCount < 6) {
+      this.spawnRandomOrb('speed_potion');
+      speedCount += 1;
+    }
+    while (shieldCount < 6) {
+      this.spawnRandomOrb('shield');
+      shieldCount += 1;
+    }
+    while (magnetCount < 5) {
+      this.spawnRandomOrb('magnet');
+      magnetCount += 1;
     }
   }
 
@@ -590,39 +643,21 @@ export class BladeRoom extends Room<{
       orb.x = Math.fround(xOverride);
       orb.y = Math.fround(yOverride);
     } else {
-      const rMax = Math.max(450, (this.state.safeRadius || ARENA_RADIUS) * 0.88);
+      const rMax = Math.max(360, (this.state.safeRadius || ARENA_RADIUS) * 0.85);
       const ang = Math.random() * SHARED_TWO_PI;
-      const dist = Math.sqrt(Math.random()) * rMax;
+      const dist = 120 + Math.sqrt(Math.random()) * Math.max(120, rMax - 120);
       orb.x = Math.fround(Math.cos(ang) * dist);
       orb.y = Math.fround(Math.sin(ang) * dist);
     }
     if (kindOverride) {
       orb.kind = kindOverride;
-      orb.value = kindOverride === 'coin_large' ? 25 : 10;
+      orb.value = kindOverride === 'coin_large' ? 25 : kindOverride === 'coin' ? 10 : 1;
     } else {
-      let shieldCount = 0;
-      let speedCount = 0;
-      let magnetCount = 0;
-      for (const existing of this.state.orbs.values()) {
-        if (existing.kind === 'shield') shieldCount += 1;
-        else if (existing.kind === 'speed_potion') speedCount += 1;
-        else if (existing.kind === 'magnet') magnetCount += 1;
-      }
-
       const roll = Math.random();
-      if (roll < 0.36) {
+      if (roll < 0.44) {
         orb.kind = 'sword';
         orb.value = 1;
-      } else if (roll < 0.385 && shieldCount < 5) {
-        orb.kind = 'shield';
-        orb.value = 1;
-      } else if (roll < 0.41 && speedCount < 5) {
-        orb.kind = 'speed_potion';
-        orb.value = 1;
-      } else if (roll < 0.435 && magnetCount < 4) {
-        orb.kind = 'magnet';
-        orb.value = 1;
-      } else if (roll < 0.56) {
+      } else if (roll < 0.60) {
         orb.kind = 'coin_large';
         orb.value = 25;
       } else {
@@ -771,39 +806,71 @@ export class BladeRoom extends Room<{
         if (botCmd.attack && p.slashCooldown <= 0) meta.lastSlashAtMs = nowMs;
         applyBladeMovement(p, botCmd, this.mapPhysicsCfg, dt);
       } else {
+        // Consume queued inputs cleanly and step ONCE per 60Hz tick (eliminates burst/stall teleportation!)
+        let receivedAny = false;
+        let edgeDash = false;
+        let edgeAttack = false;
         for (const cmd of this.inputs.get(sid)) {
-          meta.lastInputCmd.dx = cmd.dx;
-          meta.lastInputCmd.dy = cmd.dy;
-          meta.lastInputCmd.boost = cmd.boost;
-          meta.lastInputCmd.dash = cmd.dash;
-          meta.lastInputCmd.attack = cmd.attack;
-          meta.lastInputCmd.block = cmd.block;
-          meta.lastInputCmd.aimAngle = cmd.aimAngle;
-          if (cmd.attack && p.slashCooldown <= 0) {
-            meta.lastSlashAtMs = nowMs;
+          receivedAny = true;
+          meta.lastInputCmd.dx = Number.isFinite(cmd.dx) ? cmd.dx : 0;
+          meta.lastInputCmd.dy = Number.isFinite(cmd.dy) ? cmd.dy : 0;
+          meta.lastInputCmd.boost = Boolean(cmd.boost);
+          meta.lastInputCmd.block = Boolean(cmd.block);
+          meta.lastInputCmd.aimAngle = Number.isFinite(cmd.aimAngle) ? cmd.aimAngle : 0;
+          if (cmd.dash) edgeDash = true;
+          if (cmd.attack) edgeAttack = true;
+        }
+        if (receivedAny) {
+          meta.lastInputAtMs = nowMs;
+        } else if (meta.lastInputAtMs > 0 && nowMs - meta.lastInputAtMs > 450) {
+          // Stop drifting if client connection momentarily stalled
+          meta.lastInputCmd.dx = 0;
+          meta.lastInputCmd.dy = 0;
+          meta.lastInputCmd.boost = false;
+          meta.lastInputCmd.block = false;
+        }
+
+        const stepCmd: BladeInputCommand = {
+          dx: meta.lastInputCmd.dx,
+          dy: meta.lastInputCmd.dy,
+          boost: meta.lastInputCmd.boost,
+          dash: edgeDash,
+          attack: edgeAttack,
+          block: meta.lastInputCmd.block,
+          aimAngle: meta.lastInputCmd.aimAngle,
+        };
+        if (stepCmd.attack && p.slashCooldown <= 0) {
+          meta.lastSlashAtMs = nowMs;
+        }
+        const wasDashing = p.isDashing;
+        applyBladeMovement(p, stepCmd, this.mapPhysicsCfg, dt);
+        if (!wasDashing && p.isDashing) {
+          const galeStacks = meta.perks?.gale_dash || 0;
+          if (galeStacks > 0) {
+            p.dashCooldown = Math.fround(p.dashCooldown * Math.pow(0.68, galeStacks));
           }
-          const wasDashing = p.isDashing;
-          applyBladeMovement(p, cmd, this.mapPhysicsCfg, dt);
-          if (!wasDashing && p.isDashing) {
-            const galeStacks = meta.perks?.gale_dash || 0;
-            if (galeStacks > 0) {
-              p.dashCooldown = Math.fround(p.dashCooldown * Math.pow(0.68, galeStacks));
-            }
-            this.fxQueue.push({
-              t: 'dash_burst',
-              playerId: sid,
-              x: Math.round(p.x),
-              y: Math.round(p.y),
-              ang: p.yaw || 0,
-            });
-          }
+          this.fxQueue.push({
+            t: 'dash_burst',
+            playerId: sid,
+            x: Math.round(p.x),
+            y: Math.round(p.y),
+            ang: p.yaw || 0,
+          });
         }
       }
 
       // Apply knockback decay (from clashes or hits)
       if (Math.abs(meta.kbVx) > 2 || Math.abs(meta.kbVy) > 2) {
-        p.x = Math.fround(p.x + meta.kbVx * dt);
-        p.y = Math.fround(p.y + meta.kbVy * dt);
+        let kx = p.x + meta.kbVx * dt;
+        let ky = p.y + meta.kbVy * dt;
+        const maxKbR = ARENA_RADIUS - 36;
+        const kDist = Math.hypot(kx, ky);
+        if (kDist > maxKbR) {
+          kx = (kx / kDist) * maxKbR;
+          ky = (ky / kDist) * maxKbR;
+        }
+        p.x = Math.fround(kx);
+        p.y = Math.fround(ky);
         const kbDrag = Math.exp(-9.5 * dt);
         meta.kbVx *= kbDrag;
         meta.kbVy *= kbDrag;
@@ -828,7 +895,7 @@ export class BladeRoom extends Room<{
     // 4. Orb collection & magnet pull
     this.stepOrbPickups(dt);
 
-    // 5. Lag-Compensated Blade Combat & 120ms Blade Clash Evaluation
+    // 5. Full Physical Sword & Body Collision Combat
     this.stepCombat(nowMs);
 
     // 6. Step Forge Surge Zone & Active Bounty Hook
@@ -838,12 +905,13 @@ export class BladeRoom extends Room<{
     // 7. Update King Crown
     this.updateKingCrown();
 
-    // 8. Maintain arena orbs & boss timer
+    // 8. Maintain arena orbs, guaranteed bottles & boss timer
     this.orbMaintainTimer += dt;
     if (this.orbMaintainTimer >= 0.65) {
       this.orbMaintainTimer = 0;
-      if (this.state.orbs.size < 130) {
-        const deficit = Math.min(8, 130 - this.state.orbs.size);
+      this.maintainPowerupBottles();
+      if (this.state.orbs.size < 165) {
+        const deficit = Math.min(10, 165 - this.state.orbs.size);
         for (let i = 0; i < deficit; i++) this.spawnRandomOrb();
       }
       if (this.state.enemies.size < 5) {
@@ -1228,9 +1296,12 @@ export class BladeRoom extends Room<{
         }
       }
 
+      const isBottlePowerup = orb.kind === 'shield' || orb.kind === 'speed_potion' || orb.kind === 'magnet';
       for (const [sid, p] of this.state.players.entries()) {
         if (!p.alive) continue;
-        const basePickup = isMagnetTarget && (p.magnetTimer || 0) > 0 ? 86 : 72;
+        // Keep power-up bottles strictly for real human players so AI bots never steal/vanish them!
+        if (isBottlePowerup && p.isBot) continue;
+        const basePickup = isMagnetTarget && (p.magnetTimer || 0) > 0 ? 86 : 74;
         const pickupR = basePickup * Math.max(1, p.scale || 1);
         const dx = orb.x - p.x;
         const dy = orb.y - p.y;
@@ -1242,26 +1313,32 @@ export class BladeRoom extends Room<{
             p.hp = p.swordCount;
             p.maxHp = Math.max(p.maxHp, p.swordCount);
             p.weaponsCsv = `orbit:${p.swordCount}`;
-            this.recalcPlayerScale(p);
+            this.recalcPlayerScale(p, sid);
           } else {
             p.score += 15;
           }
           this.grantXp(p, 14, sid);
+          if (!p.isBot) this.fxQueue.push({ t: 'sfx', name: 'clash', playerId: sid });
         } else if (orb.kind === 'shield') {
-          p.shieldCount = Math.min(2, p.shieldCount + 1);
-          p.shieldTimer = 6.0;
+          p.shieldCount = Math.max(1, p.shieldCount);
+          p.shieldTimer = 5.0;
+          this.fxQueue.push({ t: 'dmg', x: Math.round(p.x), y: Math.round(p.y - 22), v: '+DEFENSE 5s', c: 1 });
           this.fxQueue.push({ t: 'sfx', name: 'shieldPickup', playerId: sid });
         } else if (orb.kind === 'speed_potion') {
           p.speedBoostTimer = 4.5;
+          p.nitro = Math.min(100, (p.nitro || 0) + 35);
+          this.fxQueue.push({ t: 'dmg', x: Math.round(p.x), y: Math.round(p.y - 22), v: '+SPEED 4.5s', c: 1 });
           this.fxQueue.push({ t: 'sfx', name: 'speedPotion', playerId: sid });
         } else if (orb.kind === 'magnet') {
           p.magnetTimer = 8.0;
+          this.fxQueue.push({ t: 'dmg', x: Math.round(p.x), y: Math.round(p.y - 22), v: '+MAGNET 8s', c: 1 });
           this.fxQueue.push({ t: 'sfx', name: 'levelUp', playerId: sid });
         } else {
           const val = orb.value || 10;
           p.coins += val;
           p.score += val;
           this.grantXp(p, Math.round(val * 0.9), sid);
+          if (!p.isBot) this.fxQueue.push({ t: 'sfx', name: 'coin', playerId: sid });
         }
 
         this.state.orbs.delete(oid);
@@ -1270,126 +1347,270 @@ export class BladeRoom extends Room<{
     }
   }
 
+  private getSwordRingGeometry(scale: number, swordCount: number, swordRange: number, swordSizeMult = 1) {
+    const s = Math.max(1, scale || 1);
+    const count = Math.max(0, swordCount || 0);
+    const baseRange = swordRange || 46;
+    const tipReach = baseRange + 28 * s * (swordSizeMult || 1);
+    const midReach = baseRange + 12 * s * (swordSizeMult || 1);
+    return { s, count, tipReach, midReach };
+  }
+
+  private clampToArena(x: number, y: number): [number, number] {
+    const maxR = ARENA_RADIUS - 34;
+    const d = Math.hypot(x, y);
+    if (d > maxR && d > 0.001) {
+      return [Math.fround((x / d) * maxR), Math.fround((y / d) * maxR)];
+    }
+    return [Math.fround(x), Math.fround(y)];
+  }
+
   private stepCombat(nowMs: number) {
     const entries = Array.from(this.state.players.entries());
 
-    // 1. Player vs Player (with Colyseus v0.18 Lag-Compensated Rewind + 120ms Blade Clash!)
+    // 1. Player vs Player — Solid Ring Separation + Exact Orbiting Sword-to-Sword & Sword-to-Body Collision!
     for (let i = 0; i < entries.length; i++) {
       const [idA, pA] = entries[i];
-      if (!pA.alive || pA.swordCount <= 0) continue;
+      if (!pA.alive) continue;
       const metaA = this.fighterMeta.get(idA);
       if (!metaA) continue;
-
-      // Rewind targets to what human attacker A actually saw on screen
-      const seenByA = !pA.isBot ? this.rewind.lastSeenBy(idA) : null;
+      const gA = this.getSwordRingGeometry(pA.scale, pA.swordCount, pA.swordRange, pA.swordSizeMult);
+      const aHasShield = (pA.shieldTimer || 0) > 0 || (pA.shieldCount || 0) > 0;
+      const aProtected = (pA.spawnProtectTimer || 0) > 0;
 
       for (let j = i + 1; j < entries.length; j++) {
         const [idB, pB] = entries[j];
         if (!pB.alive) continue;
         const metaB = this.fighterMeta.get(idB);
         if (!metaB) continue;
+        const gB = this.getSwordRingGeometry(pB.scale, pB.swordCount, pB.swordRange, pB.swordSizeMult);
+        const bHasShield = (pB.shieldTimer || 0) > 0 || (pB.shieldCount || 0) > 0;
+        const bProtected = (pB.spawnProtectTimer || 0) > 0;
 
-        const targetX = seenByA ? seenByA.value(pB, 'x') : pB.x;
-        const targetY = seenByA ? seenByA.value(pB, 'y') : pB.y;
-        const targetOrbit = seenByA ? seenByA.value(pB, 'orbitAngle') : pB.orbitAngle;
+        const dx = pB.x - pA.x;
+        const dy = pB.y - pA.y;
+        const centerDist = Math.hypot(dx, dy) || 0.001;
+        const nx = dx / centerDist;
+        const ny = dy / centerDist;
 
-        const res = evaluateBladeInteraction(
-          {
-            x: pA.x,
-            y: pA.y,
-            scale: pA.scale,
-            swordCount: pA.swordCount,
-            swordRange: pA.swordRange,
-            orbitAngle: pA.orbitAngle,
-            slashTimer: pA.slashTimer,
-            blockTimer: pA.blockTimer,
-          },
-          {
-            x: targetX,
-            y: targetY,
-            scale: pB.scale,
-            swordCount: pB.swordCount,
-            swordRange: pB.swordRange,
-            orbitAngle: targetOrbit,
-            slashTimer: pB.slashTimer,
-            blockTimer: pB.blockTimer,
+        // Solid body/blade-ring physical separation (fighters can never ghost through each other!)
+        const aOuter = gA.count > 0 ? gA.tipReach : 32 * gA.s;
+        const bOuter = gB.count > 0 ? gB.tipReach : 32 * gB.s;
+        const minDensity = Math.min(1, Math.min(gA.count, gB.count) / 5);
+        const ringRatio = gA.count > 0 && gB.count > 0 ? 0.54 + 0.08 * minDensity : 0.68;
+        const outerKeep = Math.max(54, (aOuter + bOuter) * ringRatio);
+
+        if (centerDist < outerKeep) {
+          const push = Math.min((outerKeep - centerDist) * 0.42, 12);
+          const aShare =
+            aHasShield && !bHasShield
+              ? 0.12
+              : bHasShield && !aHasShield
+              ? 0.88
+              : gA.count > gB.count
+              ? 0.28
+              : gA.count < gB.count
+              ? 0.72
+              : 0.5;
+          const bShare = 1 - aShare;
+          const [ax, ay] = this.clampToArena(pA.x - nx * push * aShare, pA.y - ny * push * aShare);
+          const [bx, by] = this.clampToArena(pB.x + nx * push * bShare, pB.y + ny * push * bShare);
+          pA.x = ax;
+          pA.y = ay;
+          pB.x = bx;
+          pB.y = by;
+        }
+
+        if (aProtected || bProtected) continue;
+
+        const maxReach = aOuter + bOuter + 24;
+        if (centerDist > maxReach) continue;
+
+        // Exact orbiting sword-to-sword tip/mid collision check
+        const bladeClashR = 11 * gA.s + 11 * gB.s;
+        const bladeClashRSq = bladeClashR * bladeClashR;
+        let swordClashed = false;
+        let clashX = (pA.x + pB.x) * 0.5;
+        let clashY = (pA.y + pB.y) * 0.5;
+
+        if (gA.count > 0 && gB.count > 0) {
+          const stepA = SHARED_TWO_PI / gA.count;
+          const stepB = SHARED_TWO_PI / gB.count;
+          const angA0 = pA.orbitAngle || 0;
+          const angB0 = pB.orbitAngle || 0;
+
+          for (let sa = 0; sa < gA.count && !swordClashed; sa++) {
+            const aAng = angA0 + sa * stepA;
+            const acos = Math.cos(aAng);
+            const asin = Math.sin(aAng);
+            const axTip = pA.x + acos * gA.tipReach;
+            const ayTip = pA.y + asin * gA.tipReach;
+            const axMid = pA.x + acos * gA.midReach;
+            const ayMid = pA.y + asin * gA.midReach;
+
+            for (let sb = 0; sb < gB.count; sb++) {
+              const bAng = angB0 + sb * stepB;
+              const bcos = Math.cos(bAng);
+              const bsin = Math.sin(bAng);
+              const bxTip = pB.x + bcos * gB.tipReach;
+              const byTip = pB.y + bsin * gB.tipReach;
+              const bxMid = pB.x + bcos * gB.midReach;
+              const byMid = pB.y + bsin * gB.midReach;
+
+              const dTT = (bxTip - axTip) ** 2 + (byTip - ayTip) ** 2;
+              const dTM = (bxMid - axTip) ** 2 + (byMid - ayTip) ** 2;
+              const dMT = (bxTip - axMid) ** 2 + (byTip - ayMid) ** 2;
+              const bestDSq = Math.min(dTT, dTM, dMT);
+
+              if (bestDSq < bladeClashRSq) {
+                swordClashed = true;
+                clashX = dTT <= dTM && dTT <= dMT ? (axTip + bxTip) * 0.5 : dTM <= dMT ? (axTip + bxMid) * 0.5 : (axMid + bxTip) * 0.5;
+                clashY = dTT <= dTM && dTT <= dMT ? (ayTip + byTip) * 0.5 : dTM <= dMT ? (ayTip + byMid) * 0.5 : (ayMid + byTip) * 0.5;
+                break;
+              }
+            }
           }
-        );
+        }
 
-        const withinClashWindow =
-          metaA.lastSlashAtMs > 0 &&
-          metaB.lastSlashAtMs > 0 &&
-          Math.abs(metaA.lastSlashAtMs - metaB.lastSlashAtMs) <= BLADE_PHYSICS.CLASH_WINDOW_SEC * 1000;
+        const cdAB = metaA.hitCooldowns.get(idB) || 0;
+        const cdBA = metaB.hitCooldowns.get(idA) || 0;
 
-        // Blade Clash / Parry check
-        if ((res.clash || (res.hit && withinClashWindow)) && nowMs >= metaA.clashCooldownUntil && nowMs >= metaB.clashCooldownUntil) {
-          metaA.clashCooldownUntil = nowMs + 280;
-          metaB.clashCooldownUntil = nowMs + 280;
-          metaA.kbVx = -res.knockDirX * BLADE_PHYSICS.CLASH_KNOCKBACK;
-          metaA.kbVy = -res.knockDirY * BLADE_PHYSICS.CLASH_KNOCKBACK;
-          metaB.kbVx = res.knockDirX * BLADE_PHYSICS.CLASH_KNOCKBACK;
-          metaB.kbVy = res.knockDirY * BLADE_PHYSICS.CLASH_KNOCKBACK;
-          this.fxQueue.push({
-            t: 'clash',
-            x: Math.round(res.contactX),
-            y: Math.round(res.contactY),
-            win: pA.swordCount >= pB.swordCount,
-          });
+        if (swordClashed) {
+          if (nowMs >= cdAB && nowMs >= cdBA) {
+            metaA.hitCooldowns.set(idB, nowMs + 190);
+            metaB.hitCooldowns.set(idA, nowMs + 190);
+            const mx = Math.round(clashX);
+            const my = Math.round(clashY);
+            this.fxQueue.push({ t: 'sword_clash', x: mx, y: my });
+
+            const aStronger = (aHasShield && !bHasShield) || (!bHasShield && pA.swordCount > pB.swordCount);
+            const bStronger = (bHasShield && !aHasShield) || (!aHasShield && pB.swordCount > pA.swordCount);
+
+            // Elastic recoil knockback so clashes feel weighty & physical
+            if (!aHasShield) {
+              metaA.kbVx = -nx * (aStronger ? 90 : bStronger ? 235 : 175);
+              metaA.kbVy = -ny * (aStronger ? 90 : bStronger ? 235 : 175);
+            }
+            if (!bHasShield) {
+              metaB.kbVx = nx * (bStronger ? 90 : aStronger ? 235 : 175);
+              metaB.kbVy = ny * (bStronger ? 90 : aStronger ? 235 : 175);
+            }
+
+            if (aHasShield && bHasShield) {
+              // Mutual defense bounce
+            } else if (aHasShield && !bHasShield) {
+              // 5s Defense Power: shielded fighter can eliminate ANY rival on contact!
+              this.applyBladeDamage(idA, idB, mx, my, false, undefined, true);
+            } else if (bHasShield && !aHasShield) {
+              // 5s Defense Power: shielded fighter can eliminate ANY rival on contact!
+              this.applyBladeDamage(idB, idA, mx, my, false, undefined, true);
+            } else if (aStronger) {
+              if (pB.invulnTimer <= 0 && !pB.isDashing) {
+                this.applyBladeDamage(idA, idB, mx, my, false);
+              }
+              if (pB.alive && pB.swordCount >= 2 && Math.abs(pA.swordCount - pB.swordCount) < 5 && pA.invulnTimer <= 0 && !pA.isDashing && pA.swordCount > 1) {
+                this.applyBladeDamage(idB, idA, mx, my, false);
+              }
+            } else if (bStronger) {
+              if (pA.invulnTimer <= 0 && !pA.isDashing) {
+                this.applyBladeDamage(idB, idA, mx, my, false);
+              }
+              if (pA.alive && pA.swordCount >= 2 && Math.abs(pA.swordCount - pB.swordCount) < 5 && pB.invulnTimer <= 0 && !pB.isDashing && pB.swordCount > 1) {
+                this.applyBladeDamage(idA, idB, mx, my, false);
+              }
+            } else {
+              // Even blade count clash: both chip if >1 blade, or moving attacker wins
+              const aMoving = Math.hypot(pA.vx, pA.vy) > 25;
+              const bMoving = Math.hypot(pB.vx, pB.vy) > 25;
+              if (aMoving && !bMoving && pB.invulnTimer <= 0 && !pB.isDashing) {
+                this.applyBladeDamage(idA, idB, mx, my, false);
+              } else if (bMoving && !aMoving && pA.invulnTimer <= 0 && !pA.isDashing) {
+                this.applyBladeDamage(idB, idA, mx, my, false);
+              } else {
+                if (pB.invulnTimer <= 0 && !pB.isDashing) this.applyBladeDamage(idA, idB, mx, my, false);
+                if (pB.alive && pA.invulnTimer <= 0 && !pA.isDashing) this.applyBladeDamage(idB, idA, mx, my, false);
+              }
+            }
+          }
           continue;
         }
 
-        if (!res.hit) continue;
-
-        // Apply blade hit from A -> B and B -> A on per-pair cooldown
-        const cdAB = metaA.hitCooldowns.get(idB) || 0;
-        if (nowMs >= cdAB && pB.invulnTimer <= 0 && pB.spawnProtectTimer <= 0 && !pB.isDashing) {
-          metaA.hitCooldowns.set(idB, nowMs + 260);
-          metaB.kbVx = res.knockDirX * BLADE_PHYSICS.HIT_KNOCKBACK;
-          metaB.kbVy = res.knockDirY * BLADE_PHYSICS.HIT_KNOCKBACK;
-          this.applyBladeDamage(idA, idB, res.contactX, res.contactY, false);
+        // Sword-to-body hit check when swords reach rival's core
+        const bodyHitDistA = gA.tipReach + 30 * gB.s;
+        if (gA.count > 0 && centerDist <= bodyHitDistA && nowMs >= cdAB && ((aHasShield && !bHasShield) || (pB.invulnTimer <= 0 && !pB.isDashing))) {
+          metaA.hitCooldowns.set(idB, nowMs + 220);
+          const hx = Math.round(pA.x + nx * Math.min(centerDist, gA.tipReach));
+          const hy = Math.round(pA.y + ny * Math.min(centerDist, gA.tipReach));
+          this.fxQueue.push({ t: 'sword_clash', x: hx, y: hy });
+          metaB.kbVx = nx * BLADE_PHYSICS.HIT_KNOCKBACK;
+          metaB.kbVy = ny * BLADE_PHYSICS.HIT_KNOCKBACK;
+          this.applyBladeDamage(idA, idB, hx, hy, false, undefined, aHasShield && !bHasShield);
         }
 
-        if (pB.alive && pB.swordCount > 0) {
-          const cdBA = metaB.hitCooldowns.get(idA) || 0;
-          if (nowMs >= cdBA && pA.invulnTimer <= 0 && pA.spawnProtectTimer <= 0 && !pA.isDashing) {
-            metaB.hitCooldowns.set(idA, nowMs + 260);
-            metaA.kbVx = -res.knockDirX * BLADE_PHYSICS.HIT_KNOCKBACK;
-            metaA.kbVy = -res.knockDirY * BLADE_PHYSICS.HIT_KNOCKBACK;
-            this.applyBladeDamage(idB, idA, res.contactX, res.contactY, false);
-          }
+        const bodyHitDistB = gB.tipReach + 30 * gA.s;
+        if (pB.alive && gB.count > 0 && centerDist <= bodyHitDistB && nowMs >= cdBA && ((bHasShield && !aHasShield) || (pA.invulnTimer <= 0 && !pA.isDashing))) {
+          metaB.hitCooldowns.set(idA, nowMs + 220);
+          const hx = Math.round(pB.x - nx * Math.min(centerDist, gB.tipReach));
+          const hy = Math.round(pB.y - ny * Math.min(centerDist, gB.tipReach));
+          this.fxQueue.push({ t: 'sword_clash', x: hx, y: hy });
+          metaA.kbVx = -nx * BLADE_PHYSICS.HIT_KNOCKBACK;
+          metaA.kbVy = -ny * BLADE_PHYSICS.HIT_KNOCKBACK;
+          this.applyBladeDamage(idB, idA, hx, hy, false, undefined, bHasShield && !aHasShield);
         }
       }
     }
 
-    // 2. Players vs Enemies/Bosses (also lag-compensated for human attackers)
+    // 2. Players vs Enemies/Bosses — Solid Ring Separation + Authoritative Blade Collision
     for (const [sid, p] of entries) {
       if (!p.alive) continue;
       const meta = this.fighterMeta.get(sid);
       if (!meta) continue;
-      const seen = !p.isBot ? this.rewind.lastSeenBy(sid) : null;
+      const gP = this.getSwordRingGeometry(p.scale, p.swordCount, p.swordRange, p.swordSizeMult);
+      const pHasShield = (p.shieldTimer || 0) > 0 || (p.shieldCount || 0) > 0;
+      const pProtected = (p.spawnProtectTimer || 0) > 0;
 
       for (const [eid, e] of this.state.enemies.entries()) {
         const em = this.enemyMeta.get(eid);
         if (!em) continue;
-        const ex = seen ? seen.value(e, 'x') : e.x;
-        const ey = seen ? seen.value(e, 'y') : e.y;
-        const dx = ex - p.x;
-        const dy = ey - p.y;
-        const dist = Math.hypot(dx, dy);
-        const reach = (p.swordRange || 46) + (e.swordRange || 48) * 0.72;
+        const gE = this.getSwordRingGeometry(e.scale, e.swordCount, e.swordRange, 1);
+
+        const dx = e.x - p.x;
+        const dy = e.y - p.y;
+        const dist = Math.hypot(dx, dy) || 0.001;
+        const nx = dx / dist;
+        const ny = dy / dist;
+
+        // Physical separation between player & guard/boss
+        const outerKeep = Math.max(52, (gP.tipReach + gE.tipReach) * 0.56);
+        if (dist < outerKeep) {
+          const push = Math.min((outerKeep - dist) * 0.42, 12);
+          const pShare = pHasShield ? 0.1 : gP.count > gE.count ? 0.25 : 0.65;
+          const eShare = 1 - pShare;
+          const [px, py] = this.clampToArena(p.x - nx * push * pShare, p.y - ny * push * pShare);
+          const [ex, ey] = this.clampToArena(e.x + nx * push * eShare, e.y + ny * push * eShare);
+          p.x = px;
+          p.y = py;
+          e.x = ex;
+          e.y = ey;
+        }
+
+        if (pProtected) continue;
+
+        const reach = gP.tipReach + gE.tipReach * 0.78;
         if (dist > reach) continue;
 
         const cdPE = meta.hitCooldowns.get(eid) || 0;
         if (nowMs >= cdPE && p.swordCount > 0) {
-          meta.hitCooldowns.set(eid, nowMs + 240);
-          e.swordCount = Math.max(0, e.swordCount - 1);
+          meta.hitCooldowns.set(eid, nowMs + 210);
+          e.swordCount = pHasShield ? 0 : Math.max(0, e.swordCount - 1);
           e.hp = e.swordCount;
-          this.fxQueue.push({
-            t: 'clash',
-            x: Math.round((p.x + e.x) * 0.5),
-            y: Math.round((p.y + e.y) * 0.5),
-            win: true,
-          });
+          const mx = Math.round((p.x + e.x) * 0.5);
+          const my = Math.round((p.y + e.y) * 0.5);
+          this.fxQueue.push({ t: 'sword_clash', x: mx, y: my });
+          if (!pHasShield) {
+            meta.kbVx = -nx * (p.swordCount > e.swordCount ? 85 : 185);
+            meta.kbVy = -ny * (p.swordCount > e.swordCount ? 85 : 185);
+          }
           if (e.swordCount <= 0) {
             const rewardScore = e.isBoss ? 320 : 65;
             const rewardCoins = e.isBoss ? 120 : 22;
@@ -1423,8 +1644,10 @@ export class BladeRoom extends Room<{
         }
 
         const cdEP = em.hitCooldowns.get(sid) || 0;
-        if (nowMs >= cdEP && p.invulnTimer <= 0 && p.spawnProtectTimer <= 0 && !p.isDashing) {
-          em.hitCooldowns.set(sid, nowMs + 420);
+        if (nowMs >= cdEP && p.invulnTimer <= 0 && !p.isDashing) {
+          em.hitCooldowns.set(sid, nowMs + 380);
+          meta.kbVx = -nx * 195;
+          meta.kbVy = -ny * 195;
           this.applyBladeDamage(null, sid, (p.x + e.x) * 0.5, (p.y + e.y) * 0.5, false, e.name);
         }
       }
@@ -1437,23 +1660,22 @@ export class BladeRoom extends Room<{
     hitX: number,
     hitY: number,
     fromZone: boolean,
-    envKillerName?: string
+    envKillerName?: string,
+    instantKill = false
   ) {
     const victim = this.state.players.get(victimId);
     if (!victim || !victim.alive) return;
 
-    // Shield absorbs a hit with crisp parry feedback
-    if (!fromZone && victim.shieldCount > 0) {
-      victim.shieldCount -= 1;
-      if (victim.shieldCount <= 0) victim.shieldTimer = 0;
-      victim.invulnTimer = 0.28;
+    // 5s Defense Shield: full timed invincibility for the entire duration (never breaks early on 1 hit)
+    if (!fromZone && ((victim.shieldTimer || 0) > 0 || (victim.shieldCount || 0) > 0)) {
+      victim.invulnTimer = 0.22;
       this.fxQueue.push({ t: 'parry', playerId: victimId, x: Math.round(hitX), y: Math.round(hitY) });
       return;
     }
 
     const victimPreSwords = victim.swordCount || 1;
     const victimMeta = this.fighterMeta.get(victimId);
-    victim.swordCount = Math.max(0, victim.swordCount - 1);
+    victim.swordCount = instantKill ? 0 : Math.max(0, victim.swordCount - 1);
     victim.hp = victim.swordCount;
     victim.weaponsCsv = `orbit:${victim.swordCount}`;
     this.recalcPlayerScale(victim, victimId);

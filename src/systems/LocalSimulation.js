@@ -26,7 +26,7 @@ import {
   rollPerkChoices,
 } from '../../shared/retentionConfig.ts';
 
-const SHIELD_DURATION = 6.0;
+const SHIELD_DURATION = 5.0;
 const SPEED_BOOST_DURATION = 4.5;
 const MAGNET_DURATION = 8.0;
 const MAGNET_PULL_RADIUS = 240;
@@ -238,11 +238,15 @@ export class LocalSimulation {
         this._spawnOrb('sword', Math.cos(ang) * dist, Math.sin(ang) * dist, 1);
       }
       // Balanced initial power-up scatter (Shield, Speed, Magnet)
-      const initialPowerups = ['shield', 'speed_potion', 'magnet'];
-      for (const kind of initialPowerups) {
-        for (let i = 0; i < 4; i++) {
-          const ang = Math.random() * Math.PI * 2;
-          const dist = 260 + Math.sqrt(Math.random()) * (ARENA_RADIUS - 420);
+      const initialPowerups = [
+        { kind: 'shield', count: 6 },
+        { kind: 'speed_potion', count: 6 },
+        { kind: 'magnet', count: 5 },
+      ];
+      for (const { kind, count } of initialPowerups) {
+        for (let i = 0; i < count; i++) {
+          const ang = (i / count) * Math.PI * 2 + Math.random() * 0.55;
+          const dist = 260 + Math.sqrt(Math.random()) * (ARENA_RADIUS - 440);
           this._spawnOrb(kind, Math.cos(ang) * dist, Math.sin(ang) * dist, 1);
         }
       }
@@ -488,7 +492,8 @@ export class LocalSimulation {
       if (cfg.colorTheme !== undefined) existing.colorTheme = cfg.colorTheme;
       if (cfg.skinId) existing.skinId = cfg.skinId;
       if (cfg.accountLevel !== undefined) {
-        existing.accountLevel = Math.max(1, Math.min(200, Math.floor(Number(cfg.accountLevel) || 1)));
+        const incoming = Math.max(1, Math.min(200, Math.floor(Number(cfg.accountLevel) || 1)));
+        existing.accountLevel = Math.max(existing.accountLevel || 1, incoming);
       }
       const existingMeta = this.playerMeta.get(playerId);
       if (existingMeta) {
@@ -550,7 +555,16 @@ export class LocalSimulation {
   updatePlayerAccountLevel(playerId, accountLevel) {
     const p = this.players.get(playerId);
     if (!p) return;
-    p.accountLevel = Math.max(1, Math.min(200, Math.floor(Number(accountLevel) || 1)));
+    const incoming = Math.max(1, Math.min(200, Math.floor(Number(accountLevel) || 1)));
+    p.accountLevel = Math.max(p.accountLevel || 1, incoming);
+  }
+
+  updatePlayerName(playerId, username) {
+    const p = this.players.get(playerId);
+    if (!p) return;
+    const clean = String(username || '').replace(/^King\s+/i, '').trim().slice(0, 16);
+    if (!clean) return;
+    p.name = p.isKing ? `King ${clean}` : clean;
   }
 
   updateRoomMeta({ roomCode, hostId, maxPlayers, isPrivate } = {}) {
@@ -1168,14 +1182,29 @@ export class LocalSimulation {
         const targetVx = dirX * effectiveSpeed;
         const targetVy = dirY * effectiveSpeed;
         const curSpd = Math.hypot(p.vx || 0, p.vy || 0);
-        const accelRate = !p.boosting && curSpd > effectiveSpeed * 1.05 ? 34 : 24;
+        let turnDot = 1;
+        if (curSpd > 90) {
+          turnDot = ((p.vx || 0) * dirX + (p.vy || 0) * dirY) / curSpd;
+        }
+        const accelRate = p.boosting
+          ? turnDot < 0.78
+            ? MOVEMENT_TUNING.NITRO_DRIFT_GRIP
+            : MOVEMENT_TUNING.DRIFT_TURN_GRIP * 1.15
+          : curSpd > 110 && turnDot < 0.72
+          ? MOVEMENT_TUNING.DRIFT_TURN_GRIP
+          : MOVEMENT_TUNING.ACCEL_RATE;
         const accel = 1 - Math.exp(-accelRate * dt);
         p.vx += (targetVx - p.vx) * accel;
         p.vy += (targetVy - p.vy) * accel;
       } else {
-        // Stop cleanly on release so Nitro speed does not slide forward after stopping
-        p.vx = 0;
-        p.vy = 0;
+        // Smooth drift glide on release instead of instant hard brake
+        const decel = Math.exp(-MOVEMENT_TUNING.DECEL_FRICTION * dt);
+        p.vx *= decel;
+        p.vy *= decel;
+        if (Math.hypot(p.vx || 0, p.vy || 0) < 8) {
+          p.vx = 0;
+          p.vy = 0;
+        }
       }
 
       if (p.vx !== 0 || p.vy !== 0) {
@@ -1218,7 +1247,8 @@ export class LocalSimulation {
         p.outsideZoneTimer = 0;
       }
 
-      p.orbitAngle = (p.orbitAngle + p.swordOrbitSpeed * (meta.isMoving ? 1 : 0.22) * dt) % (Math.PI * 2);
+      const isDrifting = Math.hypot(p.vx || 0, p.vy || 0) > 45;
+      p.orbitAngle = (p.orbitAngle + p.swordOrbitSpeed * (meta.isMoving || isDrifting ? 1 : 0.22) * dt) % (Math.PI * 2);
 
       meta.hitCooldowns.forEach((t, k) => {
         if (t - dt <= 0) meta.hitCooldowns.delete(k);
@@ -1278,9 +1308,12 @@ export class LocalSimulation {
         }
       }
 
+      const isBottlePowerup = o.kind === 'shield' || o.kind === 'speed_potion' || o.kind === 'magnet';
       let picked = false;
       for (let i = 0; i < alivePickers.length; i++) {
         const picker = alivePickers[i];
+        // Never allow AI bots to steal or delete player power-up bottles
+        if (isBottlePowerup && picker.p.isBot) continue;
         const dx = o.x - picker.px;
         const dy = o.y - picker.py;
         const hasPull = (picker.p.magnetTimer || 0) > 0 || (picker.meta?.perks?.bounty_magnet || 0) > 0;
@@ -1291,9 +1324,9 @@ export class LocalSimulation {
             this._collectSword(p, meta);
             if (!p.isBot) this.fxQueue.push({ t: 'sfx', playerId: id, name: 'clash' });
           } else if (o.kind === 'shield') {
-            p.shieldCount = Math.min(2, (p.shieldCount || 0) + 1);
+            p.shieldCount = Math.max(1, p.shieldCount || 0);
             p.shieldTimer = SHIELD_DURATION;
-            this.fxQueue.push({ t: 'dmg', x: p.x, y: p.y - 22, v: '+SHIELD 6s', c: 1 });
+            this.fxQueue.push({ t: 'dmg', x: p.x, y: p.y - 22, v: '+DEFENSE 5s', c: 1 });
             if (!p.isBot) this.fxQueue.push({ t: 'sfx', playerId: id, name: 'shieldPickup' });
           } else if (o.kind === 'speed_potion') {
             p.speedBoostTimer = SPEED_BOOST_DURATION;
@@ -1328,8 +1361,16 @@ export class LocalSimulation {
       if (this.safeRadius < ARENA_RADIUS - 10) {
         const maxStayR = Math.max(120, this.safeRadius - 24);
         if (o.x * o.x + o.y * o.y > maxStayR * maxStayR) {
-          this.orbs.delete(oid);
-          return;
+          if (isBottlePowerup) {
+            // Relocate power-up bottles smoothly back inside the safe zone instead of deleting them
+            const relAng = Math.random() * Math.PI * 2;
+            const relR = Math.min(maxStayR * 0.72, 120 + Math.sqrt(Math.random()) * Math.max(40, maxStayR * 0.72 - 120));
+            o.x = Math.round(Math.cos(relAng) * relR);
+            o.y = Math.round(Math.sin(relAng) * relR);
+          } else {
+            this.orbs.delete(oid);
+            return;
+          }
         }
       }
       if (o.kind === 'sword') swordOrbs.push({ id: oid, orb: o });
@@ -2193,13 +2234,13 @@ export class LocalSimulation {
                 } else if (pHasShield && !rHasShield) {
                   rivalMeta.kbVx += nx * 95;
                   rivalMeta.kbVy += ny * 95;
-                  const shieldCleave = Math.max(4, Math.ceil(rival.swordCount * 0.5));
-                  this._damagePlayer(p, meta, rival, Math.min(rival.swordCount, shieldCleave), mx, my);
+                  // 5s Defense Power: eliminate any rival on contact!
+                  this._damagePlayer(p, meta, rival, rival.swordCount, mx, my);
                 } else if (rHasShield && !pHasShield) {
                   meta.kbVx -= nx * 95;
                   meta.kbVy -= ny * 95;
-                  const shieldCleave = Math.max(4, Math.ceil(p.swordCount * 0.5));
-                  this._damagePlayer(rival, rivalMeta, p, Math.min(p.swordCount, shieldCleave), mx, my);
+                  // 5s Defense Power: eliminate any rival on contact!
+                  this._damagePlayer(rival, rivalMeta, p, p.swordCount, mx, my);
                 } else {
                   meta.kbVx -= nx * (pStronger ? 75 : rStronger ? 220 : 165);
                   meta.kbVy -= ny * (pStronger ? 75 : rStronger ? 220 : 165);
@@ -2392,7 +2433,7 @@ export class LocalSimulation {
     const bodyBonus = (isCrit || enemyWeakened) ? 1 : 0;
     const rawDrop = (gap >= 8 ? 2 : 1) + bodyBonus;
     const drop = attackerHasShield
-      ? Math.min(prevEnemySwords, enemy.isBoss ? Math.max(4, Math.ceil(prevEnemySwords * 0.35)) : forceCrit ? prevEnemySwords : Math.max(5, Math.ceil(prevEnemySwords * 0.6)))
+      ? prevEnemySwords
       : Math.min(prevEnemySwords, Math.min(3, rawDrop));
     enemy.swordCount = Math.max(0, prevEnemySwords - drop);
     enemy.hp = enemy.swordCount;
@@ -2625,13 +2666,15 @@ export class LocalSimulation {
   }
 
   _damagePlayer(attacker, attackerMeta, victim, dropCountInput, hx, hy) {
-    if (!victim.alive || victim.invulnTimer > 0 || (victim.spawnProtectTimer || 0) > 0 || (attacker?.spawnProtectTimer || 0) > 0) return;
+    const attackerHasShield = Boolean(attacker && ((attacker.shieldTimer || 0) > 0 || (attacker.shieldCount || 0) > 0));
+    if (!victim.alive || (!attackerHasShield && victim.invulnTimer > 0) || (victim.spawnProtectTimer || 0) > 0 || (attacker?.spawnProtectTimer || 0) > 0) return;
 
     victim.invulnTimer = 0.14;
     const victimMeta = this.playerMeta.get(victim.id);
     const victimPreHitSwords = victim.swordCount || 1;
-    const isDashParry = Boolean(victim.isDashing || (victimMeta?.parryWindowTimer || 0) > 0);
-    if ((victim.shieldTimer || 0) > 0 || (victim.shieldCount || 0) > 0 || isDashParry) {
+    const victimHasShield = Boolean((victim.shieldTimer || 0) > 0 || (victim.shieldCount || 0) > 0);
+    const isDashParry = !attackerHasShield && Boolean(victim.isDashing || (victimMeta?.parryWindowTimer || 0) > 0);
+    if (victimHasShield || isDashParry) {
       victim.invulnTimer = isDashParry ? 0.24 : 0.16;
       this.fxQueue.push({ t: 'parry', playerId: victim.id, x: Math.round(hx), y: Math.round(hy), isDashParry });
       if (attacker && victimMeta) {
@@ -2649,10 +2692,11 @@ export class LocalSimulation {
       }
       return;
     }
-    const attackerHasShield = Boolean(attacker && ((attacker.shieldTimer || 0) > 0 || (attacker.shieldCount || 0) > 0));
     const victimWeakened = (victimMeta?.stayTime || 0) >= 4.5;
     const gearBonus = attacker && attackerMeta ? (Math.random() < (attackerMeta.critChance || 0.1) ? 1 : 0) : 0;
-    const drop = Math.min(victim.swordCount, Math.max(1, Math.min(attackerHasShield ? 30 : 18, Math.round(dropCountInput || 1) + (victimWeakened ? 1 : 0) + gearBonus)));
+    const drop = attackerHasShield
+      ? Math.max(1, victim.swordCount)
+      : Math.min(victim.swordCount, Math.max(1, Math.min(18, Math.round(dropCountInput || 1) + (victimWeakened ? 1 : 0) + gearBonus)));
     victim.swordCount = Math.max(0, victim.swordCount - drop);
     victim.hp = victim.swordCount;
     victim.maxHp = Math.max(1, victim.swordCount);
@@ -3282,14 +3326,14 @@ export class LocalSimulation {
       }
     }
 
-    // Reduced, well-paced power-up spawning (1 power-up every 6.5s, capped at 5 shield / 5 speed / 4 magnet)
+    // Keep power-up bottles consistently stocked across the arena (6 shield / 6 speed / 5 magnet)
     this.powerupSpawnTimer -= dt;
     if (this.powerupSpawnTimer <= 0) {
-      this.powerupSpawnTimer = 6.5;
+      this.powerupSpawnTimer = 4.5;
       const missing = [];
-      if (shieldOrbsCount < 5) missing.push('shield');
-      if (potionOrbsCount < 5) missing.push('speed_potion');
-      if (magnetOrbsCount < 4) missing.push('magnet');
+      if (shieldOrbsCount < 6) missing.push('shield');
+      if (potionOrbsCount < 6) missing.push('speed_potion');
+      if (magnetOrbsCount < 5) missing.push('magnet');
       if (missing.length > 0) {
         const kind = missing[Math.floor(Math.random() * missing.length)];
         const ang = Math.random() * Math.PI * 2;

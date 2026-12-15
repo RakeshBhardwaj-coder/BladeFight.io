@@ -1,7 +1,6 @@
-import { Client, Predict } from '@colyseus/sdk';
-import { Callbacks } from '@colyseus/schema';
+import { Client } from '@colyseus/sdk';
 import { SHARED_ARENA_RADIUS, applyBladeMovement } from '../../shared/bladePhysics.ts';
-import { PlayerInput, RECONCILER_PLAYER_FIELDS } from '../../shared/bladeSchema.ts';
+import { PlayerInput } from '../../shared/bladeSchema.ts';
 import { ARENA_MAPS, MAX_ROOM_PARTICIPANTS } from '../data/gameConfig.js';
 import {
   buildShareLink,
@@ -243,13 +242,10 @@ class BladeMultiplayerClient {
     this.endpoint = resolveColyseusEndpoint();
     this.client = createColyseusClient(this.endpoint);
     this.room = null;
-    this.predict = null;
     this.inputHandle = null;
-    this.reconciler = null;
     this.listeners = new Map();
     this.lastError = '';
     this.lastRoomInfo = null;
-    this._reconcilerBoundSession = '';
     this._mapPhysicsCfg = { arenaRadius: SHARED_ARENA_RADIUS };
     this._pendingInput = {
       dx: 0,
@@ -260,7 +256,11 @@ class BladeMultiplayerClient {
       block: false,
       aimAngle: 0,
     };
-    this._detachCallbacks = [];
+    this._lastTickNowMs = 0;
+    this._inputAccumSec = 0;
+    this._localPred = null;
+    this._interpCache = new Map();
+    this._desiredAccountLevel = 1;
     this._warmUpStarted = false;
     this._connectSeq = 0;
     this.objectiveState = { forgeZone: null, bounty: null };
@@ -373,49 +373,147 @@ class BladeMultiplayerClient {
   }
 
   _cleanupActivePrediction() {
-    for (const fn of this._detachCallbacks) {
-      try {
-        fn?.();
-      } catch {
-        // Ignore
-      }
-    }
-    this._detachCallbacks = [];
-    if (this.reconciler) {
-      try {
-        this.reconciler.dispose?.();
-      } catch {
-        // Ignore
-      }
-      this.reconciler = null;
-    }
-    if (this.predict) {
-      try {
-        this.predict.dispose?.();
-      } catch {
-        // Ignore
-      }
-      this.predict = null;
-    }
     this.inputHandle = null;
-    this._reconcilerBoundSession = '';
+    this._lastTickNowMs = 0;
+    this._inputAccumSec = 0;
+    this._localPred = null;
+    this._interpCache.clear();
   }
 
-  _tryBindLocalReconciler() {
-    if (!this.room || !this.predict || !this.inputHandle) return;
-    if (this.reconciler && this._reconcilerBoundSession === this.room.sessionId) return;
-    const localPlayer = this.room.state?.players?.get?.(this.room.sessionId);
-    if (!localPlayer) return;
+  _syncLocalPredictionFromServer(localPlayer, dt) {
+    if (!localPlayer) {
+      this._localPred = null;
+      return;
+    }
+    const srvX = Number(localPlayer.x) || 0;
+    const srvY = Number(localPlayer.y) || 0;
+    const srvAlive = Boolean(localPlayer.alive);
 
-    this._reconcilerBoundSession = this.room.sessionId;
-    this.reconciler = this.predict.reconciler(localPlayer, {
-      input: this.inputHandle,
-      fields: RECONCILER_PLAYER_FIELDS,
-      step: (ctx, state, cmd) => {
-        applyBladeMovement(state, cmd, this._mapPhysicsCfg, ctx.dt);
-      },
-      smoothMs: 50,
+    // Initialize or snap ONLY on first frame, respawn (dead -> alive), or extreme server warp (> 520px)
+    if (!this._localPred || (!this._localPred.alive && srvAlive)) {
+      this._localPred = {
+        x: srvX,
+        y: srvY,
+        vx: Number(localPlayer.vx) || 0,
+        vy: Number(localPlayer.vy) || 0,
+        yaw: Number(localPlayer.yaw) || 0,
+        orbitAngle: Number(localPlayer.orbitAngle) || 0,
+        moveSpeed: Number(localPlayer.moveSpeed) || 260,
+        swordOrbitSpeed: Number(localPlayer.swordOrbitSpeed) || 4.4,
+        nitro: Number(localPlayer.nitro) || 100,
+        boosting: Boolean(localPlayer.boosting),
+        speedBoostTimer: Number(localPlayer.speedBoostTimer) || 0,
+        dashTimer: Number(localPlayer.dashTimer) || 0,
+        dashCooldown: Number(localPlayer.dashCooldown) || 0,
+        dashDirX: Number(localPlayer.dashDirX) || 1,
+        dashDirY: Number(localPlayer.dashDirY) || 0,
+        isDashing: Boolean(localPlayer.isDashing),
+        isSwinging: Boolean(localPlayer.isSwinging),
+        swingTimer: Number(localPlayer.swingTimer) || 0,
+        swingCooldown: Number(localPlayer.swingCooldown) || 0,
+        swingAngle: Number(localPlayer.swingAngle) || 0,
+        isBlocking: Boolean(localPlayer.isBlocking),
+        parryWindow: Number(localPlayer.parryWindow) || 0,
+        stunTimer: Number(localPlayer.stunTimer) || 0,
+        alive: srvAlive,
+        scale: Number(localPlayer.scale) || 1,
+      };
+      return;
+    }
+
+    const pred = this._localPred;
+    pred.alive = srvAlive;
+    pred.moveSpeed = Number(localPlayer.moveSpeed) || pred.moveSpeed || 260;
+    pred.swordOrbitSpeed = Number(localPlayer.swordOrbitSpeed) || pred.swordOrbitSpeed || 4.4;
+    pred.speedBoostTimer = Number(localPlayer.speedBoostTimer) || 0;
+    pred.scale = Number(localPlayer.scale) || 1;
+    pred.stunTimer = Number(localPlayer.stunTimer) || 0;
+
+    if (!srvAlive) {
+      pred.x = srvX;
+      pred.y = srvY;
+      pred.vx = 0;
+      pred.vy = 0;
+      return;
+    }
+
+    // Advance local prediction with the exact shared movement math
+    applyBladeMovement(pred, this._pendingInput, this._mapPhysicsCfg, dt);
+
+    // Smooth exponential reconciliation toward authoritative server position — eliminates rubberband teleporting
+    const errX = srvX - pred.x;
+    const errY = srvY - pred.y;
+    const errDist = Math.hypot(errX, errY);
+    if (errDist > 520) {
+      pred.x = srvX;
+      pred.y = srvY;
+      pred.vx = Number(localPlayer.vx) || 0;
+      pred.vy = Number(localPlayer.vy) || 0;
+    } else if (errDist > 1.5) {
+      // Slightly firmer correction when further off (e.g. knockback/clash), silky gentle when close
+      const pullRate = errDist > 90 ? 14 : 8.5;
+      const blend = 1 - Math.exp(-pullRate * dt);
+      pred.x += errX * blend;
+      pred.y += errY * blend;
+    }
+
+    // Keep nitro/dash timers gently aligned with server authority
+    pred.nitro += ((Number(localPlayer.nitro) || 0) - pred.nitro) * Math.min(1, 10 * dt);
+    if (Number.isFinite(localPlayer.orbitAngle)) {
+      let diff = ((localPlayer.orbitAngle - pred.orbitAngle + Math.PI) % (Math.PI * 2)) - Math.PI;
+      if (diff < -Math.PI) diff += Math.PI * 2;
+      pred.orbitAngle += diff * Math.min(1, 10 * dt);
+    }
+  }
+
+  _stepRemoteInterpolation(dt) {
+    if (!this.room?.state) return;
+    const localSid = this.room.sessionId;
+    const blend = 1 - Math.exp(-15 * dt);
+    const activeKeys = new Set();
+
+    const updateEntity = (prefix, id, e) => {
+      const key = `${prefix}:${id}`;
+      activeKeys.add(key);
+      const sx = Number(e.x) || 0;
+      const sy = Number(e.y) || 0;
+      const so = Number(e.orbitAngle) || 0;
+      const syaw = Number(e.yaw) || 0;
+      const cur = this._interpCache.get(key);
+      if (!cur) {
+        this._interpCache.set(key, { x: sx, y: sy, orbitAngle: so, yaw: syaw, alive: Boolean(e.alive ?? true) });
+        return;
+      }
+      const aliveNow = Boolean(e.alive ?? true);
+      const jumpDist = Math.hypot(sx - cur.x, sy - cur.y);
+      if ((!cur.alive && aliveNow) || jumpDist > 520) {
+        cur.x = sx;
+        cur.y = sy;
+        cur.orbitAngle = so;
+        cur.yaw = syaw;
+      } else {
+        cur.x += (sx - cur.x) * blend;
+        cur.y += (sy - cur.y) * blend;
+        let diffO = ((so - cur.orbitAngle + Math.PI) % (Math.PI * 2)) - Math.PI;
+        if (diffO < -Math.PI) diffO += Math.PI * 2;
+        cur.orbitAngle += diffO * blend;
+        let diffY = ((syaw - cur.yaw + Math.PI) % (Math.PI * 2)) - Math.PI;
+        if (diffY < -Math.PI) diffY += Math.PI * 2;
+        cur.yaw += diffY * blend;
+      }
+      cur.alive = aliveNow;
+    };
+
+    this.room.state.players?.forEach((p, id) => {
+      if (id !== localSid) updateEntity('p', id, p);
     });
+    this.room.state.enemies?.forEach((e, id) => {
+      updateEntity('e', id, e);
+    });
+
+    for (const k of this._interpCache.keys()) {
+      if (!activeKeys.has(k)) this._interpCache.delete(k);
+    }
   }
 
   _attachRoom(room, fallbackMapId = 'deep_moss') {
@@ -424,38 +522,7 @@ class BladeMultiplayerClient {
     this.lastError = '';
 
     if (!room.isPeerRoom) {
-      // Colyseus v0.18 Prediction + Entity Interpolation (80ms buffer) + Local Rollback Reconciler (50ms smooth)
-      const predict = Predict.get(room, { mode: 'lerp', delay: 80 });
-      this.predict = predict;
       this.inputHandle = room.input({ type: PlayerInput, mode: 'reliable' });
-
-      const detachPlayers = predict.attachAll('players', {
-        mode: 'lerp',
-        delay: 80,
-        fields: ['x', 'y', 'orbitAngle', 'yaw'],
-        snap: 320,
-      });
-      const detachEnemies = predict.attachAll('enemies', {
-        mode: 'lerp',
-        delay: 80,
-        fields: ['x', 'y', 'orbitAngle'],
-        snap: 320,
-      });
-      this._detachCallbacks.push(detachPlayers, detachEnemies);
-
-      // Watch players collection so the moment local player arrives, bind the Reconciler
-      try {
-        const callbacks = Callbacks.get(room);
-        const unsubAdd = callbacks.onAdd('players', (_player, key) => {
-          if (key === room.sessionId) {
-            this._tryBindLocalReconciler();
-          }
-        });
-        if (typeof unsubAdd === 'function') this._detachCallbacks.push(unsubAdd);
-      } catch {
-        // Fallback: _tryBindLocalReconciler is also checked in tickFrame()
-      }
-      this._tryBindLocalReconciler();
     }
 
     room.onMessage('fx', (batch) => {
@@ -514,10 +581,12 @@ class BladeMultiplayerClient {
       };
       syncBrowserRoomUrl(roomCode, mapId);
       this._saveSessionMeta(room);
+      if (this._desiredAccountLevel > 1) {
+        this.updateAccountLevel(this._desiredAccountLevel);
+      }
     });
 
     room.onStateChange((state) => {
-      this._tryBindLocalReconciler();
       this.emit('state', state);
     });
 
@@ -845,7 +914,7 @@ class BladeMultiplayerClient {
 
   /**
    * Called from Phaser's 60fps `update()` loop (zero React state updates!).
-   * Advances Colyseus v0.18 Predict + Reconciler and emits exactly the fixed-step send budget.
+   * Steps smooth client-side local prediction, remote interpolation, and clean 60Hz network input sending.
    */
   tickFrame(nowMs, dx, dy, boost = false, dash = false, attack = false, block = false, aimAngle = 0) {
     if (!this.room) return;
@@ -853,8 +922,14 @@ class BladeMultiplayerClient {
       this.room.tickLocalInput(dx, dy, Boolean(boost));
       return;
     }
-    if (!this.predict || !this.inputHandle) return;
-    this._tryBindLocalReconciler();
+    if (!this.inputHandle) return;
+
+    const now = typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : performance.now();
+    const dt =
+      this._lastTickNowMs > 0
+        ? Math.min(0.05, Math.max(0.001, (now - this._lastTickNowMs) / 1000))
+        : 1 / 60;
+    this._lastTickNowMs = now;
 
     this._pendingInput.dx = dx;
     this._pendingInput.dy = dy;
@@ -864,8 +939,17 @@ class BladeMultiplayerClient {
     this._pendingInput.block = Boolean(block);
     this._pendingInput.aimAngle = aimAngle || 0;
 
-    const steps = this.predict.tick(nowMs);
-    for (let i = 0; i < steps; i++) {
+    // Advance smooth local prediction and remote entity interpolation
+    const localPlayer = this.room.state?.players?.get?.(this.room.sessionId);
+    this._syncLocalPredictionFromServer(localPlayer, dt);
+    this._stepRemoteInterpolation(dt);
+
+    // Emit network input at fixed 60Hz (capped at 2 packets per frame so tab-switch never bursts)
+    const FIXED_DT = 1 / 60;
+    this._inputAccumSec = Math.min(FIXED_DT * 2, this._inputAccumSec + dt);
+    let sent = 0;
+    while (this._inputAccumSec >= FIXED_DT && sent < 2) {
+      this._inputAccumSec -= FIXED_DT;
       this.inputHandle.data.dx = this._pendingInput.dx;
       this.inputHandle.data.dy = this._pendingInput.dy;
       this.inputHandle.data.boost = this._pendingInput.boost;
@@ -874,10 +958,9 @@ class BladeMultiplayerClient {
       this.inputHandle.data.block = this._pendingInput.block;
       this.inputHandle.data.aimAngle = this._pendingInput.aimAngle;
       this.inputHandle.send();
-
-      // Consume one-shot edge-triggered actions after the first fixed step
       this._pendingInput.dash = false;
       this._pendingInput.attack = false;
+      sent += 1;
     }
   }
 
@@ -897,19 +980,23 @@ class BladeMultiplayerClient {
   }
 
   /**
-   * Unified render read for BOTH locally-predicted player (reconciler) AND smoothly interpolated remote players/enemies.
+   * Unified render read for BOTH smoothly predicted local player AND smoothly interpolated remote players/enemies.
    */
   getPredictedValue(entity, field, fallback = 0) {
     if (!entity) return fallback;
     if (this.room?.isPeerRoom) {
       return this.room.getInterpolatedValue(entity, field, fallback);
     }
-    if (this.predict) {
-      try {
-        const val = this.predict.value(entity, field);
-        if (typeof val === 'number' && Number.isFinite(val)) return val;
-      } catch {
-        // Fallback to raw schema value
+    const localSid = this.room?.sessionId;
+    if (localSid && entity.id === localSid && this._localPred) {
+      const predVal = this._localPred[field];
+      if (typeof predVal === 'number' && Number.isFinite(predVal)) return predVal;
+    }
+    if (entity.id) {
+      const cached = this._interpCache.get(`p:${entity.id}`) || this._interpCache.get(`e:${entity.id}`);
+      if (cached) {
+        const interpVal = cached[field];
+        if (typeof interpVal === 'number' && Number.isFinite(interpVal)) return interpVal;
       }
     }
     const raw = entity[field];
@@ -938,9 +1025,17 @@ class BladeMultiplayerClient {
   }
 
   updateAccountLevel(accountLevel) {
+    const clean = Math.max(1, Math.min(200, Math.floor(Number(accountLevel) || 1)));
+    this._desiredAccountLevel = Math.max(this._desiredAccountLevel || 1, clean);
     this.room?.send('update_account_level', {
-      accountLevel: Math.max(1, Math.min(200, Math.floor(Number(accountLevel) || 1))),
+      accountLevel: this._desiredAccountLevel,
     });
+  }
+
+  updatePlayerName(username) {
+    const clean = String(username || '').trim().slice(0, 16);
+    if (!clean) return;
+    this.room?.send('update_name', { username: clean });
   }
 
   getRoomShareInfo() {

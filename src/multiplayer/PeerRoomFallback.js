@@ -277,6 +277,8 @@ class PeerHostRoom {
         this.sim.updatePlayerDeathMessage(remoteSid, msg.deathMessage, msg.publicKillAnnounce);
       } else if (msg.type === 'update_account_level') {
         this.sim.updatePlayerAccountLevel(remoteSid, msg.accountLevel);
+      } else if (msg.type === 'update_name') {
+        this.sim.updatePlayerName(remoteSid, msg.username);
       }
     });
 
@@ -359,6 +361,8 @@ class PeerHostRoom {
       this.sim.updatePlayerDeathMessage(this.sessionId, payload.deathMessage, payload.publicKillAnnounce);
     } else if (type === 'update_account_level') {
       this.sim.updatePlayerAccountLevel(this.sessionId, payload.accountLevel);
+    } else if (type === 'update_name') {
+      this.sim.updatePlayerName(this.sessionId, payload.username);
     }
   }
 

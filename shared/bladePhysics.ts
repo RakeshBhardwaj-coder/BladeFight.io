@@ -25,6 +25,8 @@ export const BLADE_PHYSICS = {
   CLASH_KNOCKBACK: COMBAT_FEEL_TUNING.CLASH_KNOCKBACK,
   HIT_KNOCKBACK: COMBAT_FEEL_TUNING.HIT_KNOCKBACK,
   ACCEL_RATE: MOVEMENT_TUNING.ACCEL_RATE,
+  DRIFT_TURN_GRIP: MOVEMENT_TUNING.DRIFT_TURN_GRIP,
+  NITRO_DRIFT_GRIP: MOVEMENT_TUNING.NITRO_DRIFT_GRIP,
   DECEL_FRICTION: MOVEMENT_TUNING.DECEL_FRICTION,
   NITRO_DRAIN_PER_SEC: MOVEMENT_TUNING.NITRO_DRAIN_PER_SEC,
   NITRO_REGEN_PER_SEC: MOVEMENT_TUNING.NITRO_REGEN_PER_SEC,
@@ -177,21 +179,35 @@ export function applyBladeMovement(
   if ((state.speedBoostTimer || 0) > 0) targetSpeed *= BLADE_PHYSICS.POTION_SPEED_MULT;
   if (state.blockTimer > 0) targetSpeed *= BLADE_PHYSICS.BLOCK_SPEED_MULT;
 
-  // 4. Crisp acceleration / deceleration friction
+  // 4. Expressive arcade drift acceleration / momentum-carry turning / smooth coasting
   if (!state.isDashing) {
     const targetVx = ndx * targetSpeed;
     const targetVy = ndy * targetSpeed;
-    const rate = isMovingInput ? BLADE_PHYSICS.ACCEL_RATE : BLADE_PHYSICS.DECEL_FRICTION;
+    const curSpd = Math.hypot(state.vx, state.vy);
+    let rate: number = BLADE_PHYSICS.DECEL_FRICTION;
+    if (isMovingInput) {
+      let turnDot = 1;
+      if (curSpd > 90) {
+        turnDot = (state.vx * ndx + state.vy * ndy) / curSpd;
+      }
+      if (canBoost) {
+        rate = turnDot < 0.78 ? BLADE_PHYSICS.NITRO_DRIFT_GRIP : BLADE_PHYSICS.DRIFT_TURN_GRIP * 1.15;
+      } else if (curSpd > 110 && turnDot < 0.72) {
+        rate = BLADE_PHYSICS.DRIFT_TURN_GRIP;
+      } else {
+        rate = BLADE_PHYSICS.ACCEL_RATE;
+      }
+    }
     const blend = 1 - Math.exp(-rate * safeDt);
     state.vx = f32(state.vx + (targetVx - state.vx) * blend);
     state.vy = f32(state.vy + (targetVy - state.vy) * blend);
-    if (!isMovingInput && Math.abs(state.vx) < 2 && Math.abs(state.vy) < 2) {
+    if (!isMovingInput && Math.hypot(state.vx, state.vy) < 8) {
       state.vx = 0;
       state.vy = 0;
     }
   } else {
-    // Gentle aerodynamic drag during dash impulse
-    const dashDrag = Math.exp(-2.6 * safeDt);
+    // Gentle aerodynamic drag during dash impulse (carries into drift cleanly)
+    const dashDrag = Math.exp(-2.2 * safeDt);
     state.vx = f32(state.vx * dashDrag);
     state.vy = f32(state.vy * dashDrag);
   }
@@ -229,10 +245,11 @@ export function applyBladeMovement(
   state.x = f32(nextX);
   state.y = f32(nextY);
 
-  // 8. Deterministic blade orbit rotation (faster while moving or slashing)
+  // 8. Deterministic blade orbit rotation (stays active while drifting at speed)
   const orbitBase = state.swordOrbitSpeed || 4.4;
   const slashMult = state.slashTimer > 0 ? BLADE_PHYSICS.SLASH_SPIN_MULT : 1;
-  const moveFactor = isMovingInput || state.isDashing || state.slashTimer > 0 ? 1 : 0.28;
+  const driftSpeed = Math.hypot(state.vx, state.vy);
+  const moveFactor = isMovingInput || state.isDashing || state.slashTimer > 0 || driftSpeed > 45 ? 1 : 0.28;
   state.orbitAngle = f32((state.orbitAngle + orbitBase * slashMult * moveFactor * safeDt) % SHARED_TWO_PI);
 
   // 9. Compact animation state enum

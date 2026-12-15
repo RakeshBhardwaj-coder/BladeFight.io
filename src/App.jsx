@@ -142,6 +142,12 @@ export default function App() {
   const colorThemeRef = useRef(activeColorTheme);
   colorThemeRef.current = activeColorTheme;
   const levelState = useMemo(() => computeLevelState(profile.xp || 0), [profile.xp]);
+  const savedAccountLevel = useMemo(
+    () => Math.max(1, Math.min(200, Math.floor(Number(profile.accountLevel || 1))), levelState.level),
+    [profile.accountLevel, levelState.level]
+  );
+  const accountLevelRef = useRef(savedAccountLevel);
+  accountLevelRef.current = savedAccountLevel;
 
   const activeMenuMapId = profile.selectedMap || selectedMap || 'deep_moss';
 
@@ -154,7 +160,11 @@ export default function App() {
     }
 
     const startMap = profileRef.current.selectedMap || selectedMap || 'deep_moss';
-    const startAccountLevel = computeLevelState(profileRef.current.xp || 0).level;
+    const startAccountLevel = Math.max(
+      1,
+      Math.floor(Number(profileRef.current.accountLevel || 1)),
+      computeLevelState(profileRef.current.xp || 0).level
+    );
     demoSimRef.current = new LocalSimulation({
       mode: 'demo',
       mapId: startMap,
@@ -180,34 +190,39 @@ export default function App() {
       colorTheme: activeColorTheme,
       skinId: profile.selectedSkin,
       mapId: activeMenuMapId,
-      accountLevel: levelState.level,
+      accountLevel: savedAccountLevel,
     });
     demoSceneRef.current?.setMap?.(activeMenuMapId);
-  }, [screen, profile.username, profile.selectedCharacter, activeColorTheme, profile.selectedSkin, activeMenuMapId, levelState.level]);
+  }, [screen, profile.username, profile.selectedCharacter, activeColorTheme, profile.selectedSkin, activeMenuMapId, savedAccountLevel]);
 
   // Automatically update displayed level in gameplay & multiplayer whenever saved level updates
   useEffect(() => {
-    const savedLevel = levelState.level;
-    demoSimRef.current?.updatePlayerAccountLevel?.(demoSimRef.current.localId, savedLevel);
-    localSimRef.current?.updatePlayerAccountLevel?.(localSimRef.current.localId, savedLevel);
+    demoSimRef.current?.updatePlayerAccountLevel?.(demoSimRef.current.localId, savedAccountLevel);
+    localSimRef.current?.updatePlayerAccountLevel?.(localSimRef.current.localId, savedAccountLevel);
     if (screen === 'playing' && isMultiplayer) {
-      multiplayerClient.updateAccountLevel?.(savedLevel);
+      multiplayerClient.updateAccountLevel?.(savedAccountLevel);
     }
-  }, [levelState.level, screen, isMultiplayer]);
+  }, [savedAccountLevel, screen, isMultiplayer]);
 
-  // Keep saved level synchronized with Firebase in real time
+  // Keep saved level synchronized with Firebase in real time (never allow saved level to decrease)
   useEffect(() => {
     const uid = authUser?.uid;
     if (!uid) return undefined;
-    return subscribeCloudPlayerLevel(uid, ({ xp: cloudXp }) => {
+    return subscribeCloudPlayerLevel(uid, ({ xp: cloudXp, accountLevel: cloudLevel }) => {
       const cur = profileRef.current;
       if (!cur || cur.uid !== uid) return;
-      if (cloudXp > (cur.xp || 0)) {
-        const nextLevel = computeLevelState(cloudXp).level;
-        const nextProfile = { ...cur, xp: cloudXp, accountLevel: nextLevel };
+      const curLevel = Math.max(1, Math.floor(Number(cur.accountLevel || 1)), computeLevelState(cur.xp || 0).level);
+      const nextLevel = Math.max(curLevel, Math.floor(Number(cloudLevel || 1)), computeLevelState(cloudXp || 0).level);
+      const nextXp = Math.max(Number(cur.xp || 0), Number(cloudXp || 0));
+      if (nextLevel > curLevel || nextXp > (cur.xp || 0)) {
+        const nextProfile = { ...cur, xp: nextXp, accountLevel: nextLevel };
         profileRef.current = nextProfile;
+        accountLevelRef.current = nextLevel;
         setProfile(nextProfile);
         savePlayerProfile(nextProfile);
+        demoSimRef.current?.updatePlayerAccountLevel?.(demoSimRef.current.localId, nextLevel);
+        localSimRef.current?.updatePlayerAccountLevel?.(localSimRef.current.localId, nextLevel);
+        multiplayerClient.updateAccountLevel?.(nextLevel);
       }
     });
   }, [authUser?.uid]);
@@ -281,12 +296,21 @@ export default function App() {
       ? { ...profileRef.current, username: sanitizeUsername(explicitDisplayName), customName: true }
       : profileRef.current;
     const { profile: merged, cloudStatus: status } = await loadAndMergeCloudProfile(user, baseProfile);
+    const mergedLevel = Math.max(1, Math.floor(Number(merged.accountLevel || 1)), computeLevelState(merged.xp || 0).level);
     setCloudStatus(status);
     profileRef.current = merged;
+    accountLevelRef.current = mergedLevel;
     setProfile(merged);
     setNameInput(merged.username);
     setSelectedMap(merged.selectedMap || 'deep_moss');
     soundEngine.applySettings(merged.settings);
+    demoSimRef.current?.updatePlayerAccountLevel?.(demoSimRef.current.localId, mergedLevel);
+    localSimRef.current?.updatePlayerAccountLevel?.(localSimRef.current.localId, mergedLevel);
+    multiplayerClient.updateAccountLevel?.(mergedLevel);
+    if (merged.username) {
+      localSimRef.current?.updatePlayerName?.(localSimRef.current.localId, merged.username);
+      multiplayerClient.updatePlayerName?.(merged.username);
+    }
     renderAndCacheCustomFaceDataUrl(merged.customFace).then((url) => {
       setCustomFacePreview(url);
       customFacePreviewRef.current = url;
@@ -301,6 +325,8 @@ export default function App() {
       if (clean !== profileRef.current.username || !profileRef.current.customName) {
         updateProfile({ ...profileRef.current, username: clean, customName: true });
       }
+      localSimRef.current?.updatePlayerName?.(localSimRef.current.localId, clean);
+      multiplayerClient.updatePlayerName?.(clean);
       return clean;
     },
     [nameInput, updateProfile]
@@ -332,7 +358,12 @@ export default function App() {
           shopUpgrades: loadedProfile.shopUpgrades,
           deathMessage: loadedProfile.deathMessage,
           publicKillAnnounce: loadedProfile.publicKillAnnounce,
-          accountLevel: computeLevelState(loadedProfile.xp || 0).level,
+          accountLevel: Math.max(
+            1,
+            Math.floor(Number(loadedProfile.accountLevel || 1)),
+            computeLevelState(loadedProfile.xp || 0).level,
+            accountLevelRef.current || 1
+          ),
           mapId: requestedMap || loadedProfile.selectedMap || 'deep_moss',
         });
         if (!room) {
@@ -598,6 +629,11 @@ export default function App() {
       if (st.mapId) {
         setSelectedMap((prev) => (prev !== st.mapId ? st.mapId : prev));
       }
+      const localSid = multiplayerClient.room?.sessionId;
+      const netLocal = localSid ? st.players?.get?.(localSid) : null;
+      if (netLocal && accountLevelRef.current > (netLocal.accountLevel || 1)) {
+        multiplayerClient.updateAccountLevel?.(accountLevelRef.current);
+      }
       syncRoomUrl();
       if (st.phase === 'playing') {
         setScreen((prev) => (prev === 'playing' ? prev : 'playing'));
@@ -655,7 +691,11 @@ export default function App() {
     shopUpgrades: profile.shopUpgrades,
     deathMessage: profile.deathMessage,
     publicKillAnnounce: profile.publicKillAnnounce,
-    accountLevel: computeLevelState(profileRef.current.xp || 0).level,
+    accountLevel: Math.max(
+      1,
+      Math.floor(Number(profileRef.current.accountLevel || 1)),
+      computeLevelState(profileRef.current.xp || 0).level
+    ),
     mode: 'battle_arena',
     mapId,
   });
@@ -686,7 +726,11 @@ export default function App() {
         shopUpgrades: profile.shopUpgrades,
         deathMessage: profile.deathMessage,
         publicKillAnnounce: profile.publicKillAnnounce,
-        accountLevel: computeLevelState(profileRef.current.xp || 0).level,
+        accountLevel: Math.max(
+          1,
+          Math.floor(Number(profileRef.current.accountLevel || 1)),
+          computeLevelState(profileRef.current.xp || 0).level
+        ),
         onFx: (batch) => sceneRef.current?.handleFxBatch(batch),
         onLevelUp: (payload) => {
           soundEngine.play('levelUp');
@@ -1094,8 +1138,10 @@ export default function App() {
             st.handleLeaveMatch?.();
           }
         } else if (st.screen === 'playing') {
-          // 2. Pause / Resume with Start (or B/A while paused)
-          if (gp.pausePressed || (st.paused && (gp.cancelPressed || gp.confirmPressed))) {
+          const inputFocused =
+            document.activeElement?.tagName === 'INPUT' || document.activeElement?.tagName === 'TEXTAREA';
+          // 2. Pause / Resume with Start (or B/A while paused, ignoring while typing name)
+          if (!inputFocused && (gp.pausePressed || (st.paused && (gp.cancelPressed || gp.confirmPressed)))) {
             st.handleTogglePause?.();
           } else if (!st.paused && st.pendingPerkOffer?.choices?.length) {
             // 3. Mid-Run Perk Quick-Pick with D-Pad Left / Up / Right
@@ -1142,6 +1188,7 @@ export default function App() {
               mapId={activeMenuMapId}
               localSimRef={demoSimRef}
               colorThemeRef={colorThemeRef}
+              accountLevelRef={accountLevelRef}
               customFaceEnabled={Boolean(profile.customFace?.enabled)}
               reducedParticles={profile.settings.reducedParticles}
               orientationPref="landscape"
@@ -1205,13 +1252,13 @@ export default function App() {
                           soundEngine.play('click');
                           setActiveModal('account');
                         }}
-                        aria-label={`Player Level ${levelState.level} Profile & Account`}
+                        aria-label={`Player Level ${savedAccountLevel} Profile & Account`}
                         className="cartoon-btn-sm h-8 px-2 rounded-xl bg-[#23304C] hover:bg-[#2F4168] text-[#FFFDF7] flex items-center gap-1.5 cursor-pointer shrink-0"
                       >
                         <span className="w-5 h-5 rounded-lg bg-gradient-to-b from-[#FFD426] to-[#F59E0B] border-2 border-[#101521] text-[#2E1900] font-mono-num text-[10px] font-black flex items-center justify-center shrink-0">
-                          {levelState.level}
+                          {savedAccountLevel}
                         </span>
-                        <span className="text-[10px] font-black text-[#FFD426] font-mono-num">LV.{levelState.level}</span>
+                        <span className="text-[10px] font-black text-[#FFD426] font-mono-num">LV.{savedAccountLevel}</span>
                         <User className={`w-3.5 h-3.5 shrink-0 ${authUser && !authUser.isAnonymous ? 'text-[#34D399]' : 'text-[#38BDF8]'}`} />
                       </button>
                     </div>
@@ -1439,15 +1486,15 @@ export default function App() {
                           setActiveModal('account');
                         }}
                         title="Player Level, Account Sign-In & Coin History"
-                        aria-label={`Player Level ${levelState.level} Profile & Account`}
+                        aria-label={`Player Level ${savedAccountLevel} Profile & Account`}
                         className="cartoon-btn-sm h-9 px-2.5 sm:px-3 rounded-2xl bg-[#23304C] hover:bg-[#2F4168] text-[#FFFDF7] flex items-center gap-2 cursor-pointer shrink-0"
                       >
                         <span className="w-6 h-6 rounded-xl bg-gradient-to-b from-[#FFD426] to-[#F59E0B] border-2 border-[#101521] text-[#2E1900] font-mono-num text-[11px] font-black flex items-center justify-center shrink-0">
-                          {levelState.level}
+                          {savedAccountLevel}
                         </span>
                         <div className="hidden xs:flex sm:flex flex-col items-start min-w-[54px] sm:min-w-[74px]">
                           <div className="flex items-center justify-between w-full text-[10px] font-extrabold leading-none mb-1">
-                            <span className="text-[#FFD426]">LV.{levelState.level}</span>
+                            <span className="text-[#FFD426]">LV.{savedAccountLevel}</span>
                             <span className="text-slate-300 font-mono-num hidden sm:inline">
                               {levelState.progressPct}%
                             </span>
@@ -1811,6 +1858,7 @@ export default function App() {
               localSimRef={localSimRef}
               boostRef={boostRef}
               colorThemeRef={colorThemeRef}
+              accountLevelRef={accountLevelRef}
               customFaceEnabled={Boolean(profile.customFace?.enabled)}
               reducedParticles={profile.settings.reducedParticles}
               orientationPref={profile.settings.orientationPref}
@@ -1848,6 +1896,10 @@ export default function App() {
             onLeaveMatch={handleLeaveMatch}
             onChoosePerk={handleChoosePerk}
             onTriggerDash={handleTriggerDash}
+            onUpdatePlayerName={(nextName) => {
+              soundEngine.play('click');
+              return commitPlayerName(nextName);
+            }}
             gamepadConnected={gamepadConnected}
             onActivateNitro={() => localSimRef.current?.activateNitro?.()}
           />

@@ -32,6 +32,7 @@ import {
   computeLevelState,
   createTransactionRecord,
   getCanonicalCatalogItem,
+  getTotalXpForLevel,
 } from '../data/ProgressionSystem.js';
 import {
   checkScoreUnlocks,
@@ -72,9 +73,15 @@ function buildPlayerDocPayload(profile, uid, existingDocData = null, { isCreate 
   const clean = normalizeAndReconcileProfile(profile);
   const prev = existingDocData && typeof existingDocData === 'object' ? existingDocData : null;
 
+  const lockedLevel = Math.max(
+    1,
+    sanitizeNumberInt(clean.accountLevel, 1, 200),
+    prev ? sanitizeNumberInt(prev.accountLevel, 1, 200) : 1
+  );
   const xp = Math.max(
     sanitizeNumberInt(clean.xp, 0, 50000000),
-    prev ? sanitizeNumberInt(prev.xp, 0, 50000000) : 0
+    prev ? sanitizeNumberInt(prev.xp, 0, 50000000) : 0,
+    getTotalXpForLevel(lockedLevel)
   );
   const totalKills = Math.max(
     sanitizeNumberInt(clean.totalKills, 0, 5000000),
@@ -84,7 +91,7 @@ function buildPlayerDocPayload(profile, uid, existingDocData = null, { isCreate 
     sanitizeNumberInt(clean.bestScore, 0, 10000000),
     prev ? sanitizeNumberInt(prev.bestScore, 0, 10000000) : 0
   );
-  const level = sanitizeNumberInt(computeLevelState(xp).level, 1, 200);
+  const level = Math.max(lockedLevel, sanitizeNumberInt(computeLevelState(xp).level, 1, 200));
 
   let coins = sanitizeNumberInt(clean.coins, 0, 50000000);
   if (isCreate) {
@@ -168,9 +175,15 @@ function buildLeaderboardPayload(profile, uid, existingLbData = null) {
   const clean = normalizeAndReconcileProfile(profile);
   const prev = existingLbData && typeof existingLbData === 'object' ? existingLbData : null;
 
+  const lockedLevel = Math.max(
+    1,
+    sanitizeNumberInt(clean.accountLevel, 1, 200),
+    prev ? sanitizeNumberInt(prev.accountLevel, 1, 200) : 1
+  );
   const xp = Math.max(
     sanitizeNumberInt(clean.xp, 0, 50000000),
-    prev ? sanitizeNumberInt(prev.xp, 0, 50000000) : 0
+    prev ? sanitizeNumberInt(prev.xp, 0, 50000000) : 0,
+    getTotalXpForLevel(lockedLevel)
   );
   const totalKills = Math.max(
     sanitizeNumberInt(clean.totalKills, 0, 5000000),
@@ -180,7 +193,7 @@ function buildLeaderboardPayload(profile, uid, existingLbData = null) {
     sanitizeNumberInt(clean.bestScore, 0, 10000000),
     prev ? sanitizeNumberInt(prev.bestScore, 0, 10000000) : 0
   );
-  const accountLevel = sanitizeNumberInt(computeLevelState(xp).level, 1, 200);
+  const accountLevel = Math.max(lockedLevel, sanitizeNumberInt(computeLevelState(xp).level, 1, 200));
   const totalBossKills = Math.max(
     sanitizeNumberInt(clean.totalBossKills, 0, 500000),
     prev ? sanitizeNumberInt(prev.bossesDefeated, 0, 500000) : 0
@@ -308,10 +321,15 @@ function mergeTwoProfiles(cloudData, localProfile, user, isSameUserOrUpgrade = f
     settings: { ...(l.settings || {}), ...(c.settings || {}) },
   });
 
+  const lockedLevel = Math.max(
+    1,
+    sanitizeNumberInt(c.accountLevel, 1, 200),
+    sameOwner ? sanitizeNumberInt(l.accountLevel, 1, 200) : 1
+  );
   const breakdown = computeCollectionBreakdown(merged);
   merged.collectionValue = Math.max(merged.collectionValue || 0, breakdown.totalCollectionValue);
-  merged.xp = Math.max(merged.xp || 0, breakdown.collectionBaselineXp);
-  merged.accountLevel = computeLevelState(merged.xp).level;
+  merged.xp = Math.max(merged.xp || 0, breakdown.collectionBaselineXp, getTotalXpForLevel(lockedLevel));
+  merged.accountLevel = Math.max(lockedLevel, computeLevelState(merged.xp).level);
   return merged;
 }
 
@@ -1104,9 +1122,11 @@ export function subscribeCloudPlayerLevel(uid, onLevelUpdate, onError) {
     (snapshot) => {
       if (!snapshot.exists()) return;
       const data = snapshot.data() || {};
-      const xp = Math.max(0, Math.floor(Number(data.xp || 0)));
-      const derivedLevel = computeLevelState(xp).level;
-      const accountLevel = Math.max(1, Math.min(200, Math.floor(Number(data.accountLevel || derivedLevel))));
+      const rawXp = Math.max(0, Math.floor(Number(data.xp || 0)));
+      const derivedLevel = computeLevelState(rawXp).level;
+      const savedLevel = Math.max(1, Math.min(200, Math.floor(Number(data.accountLevel || 1))));
+      const accountLevel = Math.max(savedLevel, derivedLevel);
+      const xp = Math.max(rawXp, getTotalXpForLevel(accountLevel));
       onLevelUpdate?.({ xp, accountLevel });
     },
     (err) => {

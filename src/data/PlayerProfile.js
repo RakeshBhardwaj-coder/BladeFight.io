@@ -3,6 +3,7 @@ import {
   PROGRESSION_ACHIEVEMENTS,
   computeCollectionBreakdown,
   computeLevelState,
+  getTotalXpForLevel,
 } from './ProgressionSystem.js';
 import {
   DEFAULT_CUSTOM_FACE_CONFIG,
@@ -114,9 +115,11 @@ export function normalizeAndReconcileProfile(rawProfile) {
   };
 
   const breakdown = computeCollectionBreakdown(merged);
+  const lockedSavedLevel = Math.max(1, Math.min(200, Math.floor(Number(parsed.accountLevel || 1))));
+  const minXpForSavedLevel = getTotalXpForLevel(lockedSavedLevel);
   merged.collectionValue = Math.max(breakdown.totalCollectionValue, Number(merged.collectionValue || 0));
-  merged.xp = Math.max(merged.xp, breakdown.collectionBaselineXp);
-  merged.accountLevel = computeLevelState(merged.xp).level;
+  merged.xp = Math.max(merged.xp, breakdown.collectionBaselineXp, minXpForSavedLevel);
+  merged.accountLevel = Math.max(lockedSavedLevel, computeLevelState(merged.xp).level);
 
   return checkScoreUnlocks(merged);
 }
@@ -255,11 +258,12 @@ export function checkScoreUnlocks(profile) {
     }
   }
 
-  // Compute collectionValue & current level before evaluating progression achievements
+  // Compute collectionValue & current level before evaluating progression achievements (never allow saved level to decrease)
+  const lockedLevel = Math.max(1, Math.min(200, Math.floor(Number(next.accountLevel || 1))));
   const breakdown = computeCollectionBreakdown(next);
   next.collectionValue = Math.max(breakdown.totalCollectionValue, Number(next.collectionValue || 0));
-  next.xp = Math.max(Number(next.xp || 0), breakdown.collectionBaselineXp);
-  next.accountLevel = computeLevelState(next.xp).level;
+  next.xp = Math.max(Number(next.xp || 0), breakdown.collectionBaselineXp, getTotalXpForLevel(lockedLevel));
+  next.accountLevel = Math.max(lockedLevel, computeLevelState(next.xp).level);
 
   for (const ach of PROGRESSION_ACHIEVEMENTS) {
     const val = Number(next[ach.metric] || 0);
@@ -272,8 +276,8 @@ export function checkScoreUnlocks(profile) {
   }
 
   next.coins = Math.max(0, Number(next.coins || 0) + bonusCoins);
-  next.xp = Math.max(0, Number(next.xp || 0) + bonusXp);
-  next.accountLevel = computeLevelState(next.xp).level;
+  next.xp = Math.max(0, Number(next.xp || 0) + bonusXp, getTotalXpForLevel(lockedLevel));
+  next.accountLevel = Math.max(lockedLevel, computeLevelState(next.xp).level);
   return next;
 }
 
@@ -293,6 +297,8 @@ export function applyMatchRewards(profile, summary) {
     totalPvpKills: (profile.totalPvpKills || 0) + Math.floor(summary.pvpKills || 0),
     maxBlades: Math.max(profile.maxBlades || 2, Math.floor(summary.maxBlades || 2)),
   };
-  next.accountLevel = computeLevelState(next.xp).level;
+  const prevLockedLevel = Math.max(1, Math.min(200, Math.floor(Number(profile.accountLevel || 1))));
+  next.xp = Math.max(next.xp, getTotalXpForLevel(prevLockedLevel));
+  next.accountLevel = Math.max(prevLockedLevel, computeLevelState(next.xp).level);
   return checkScoreUnlocks(next);
 }

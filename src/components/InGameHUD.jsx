@@ -1,10 +1,13 @@
+import { useEffect, useState } from 'react';
 import {
+  Check,
   Clock,
   Crosshair,
   Flame,
   LogOut,
   Magnet,
   Pause,
+  Pencil,
   Play,
   Shield,
   Skull,
@@ -210,6 +213,7 @@ export default function InGameHUD({
   onLeaveMatch,
   onChoosePerk,
   onTriggerDash,
+  onUpdatePlayerName,
   gamepadConnected = false,
   respawnCountdown = null,
 }) {
@@ -217,7 +221,12 @@ export default function InGameHUD({
   const xpToNext = Math.max(1, Math.floor(hud?.xpToNext || 1));
   const xpNeeded = Math.max(0, xpToNext - currentXp);
   const xpPct = Math.max(0, Math.min(100, (currentXp / xpToNext) * 100));
-  const level = Math.max(1, Math.floor(hud?.level ?? 1));
+  const matchLevel = Math.max(1, Math.floor(hud?.level ?? 1));
+  const savedAccountLevel = Math.max(
+    1,
+    Math.floor(Number(profile?.accountLevel || 1)),
+    Math.floor(Number(hud?.accountLevel || 1))
+  );
 
   const swordCount = Math.max(0, hud?.swordCount ?? 2);
   const lowBlades = swordCount <= 1;
@@ -231,6 +240,26 @@ export default function InGameHUD({
   const vfxTheme = resolvePlayerColorTheme(hud?.characterId, hud?.colorTheme);
 
   const playerDisplayName = String(profile?.username || hud?.playerName || 'Warrior').trim() || 'Warrior';
+  const [pauseNameDraft, setPauseNameDraft] = useState(playerDisplayName);
+  const [pauseNameSaved, setPauseNameSaved] = useState(false);
+
+  useEffect(() => {
+    if (paused) {
+      setPauseNameDraft(playerDisplayName);
+      setPauseNameSaved(false);
+    }
+  }, [paused, playerDisplayName]);
+
+  const handleSavePauseName = (ev) => {
+    ev?.preventDefault?.();
+    const trimmed = String(pauseNameDraft || '').trim().slice(0, 16);
+    if (!trimmed) return;
+    const saved = onUpdatePlayerName?.(trimmed) || trimmed;
+    setPauseNameDraft(saved);
+    setPauseNameSaved(true);
+    setTimeout(() => setPauseNameSaved(false), 1600);
+  };
+
   const playerFaceUrl =
     customFacePreview || getCharacterFacePreviewUrl(hud?.characterId || profile?.characterId || 'crimson_knight');
 
@@ -277,8 +306,8 @@ export default function InGameHUD({
                   alt={playerDisplayName}
                   className="w-9 h-9 sm:w-11 sm:h-11 [@media(max-height:520px)]:w-8 [@media(max-height:520px)]:h-8 rounded-full object-cover border-[2.5px] border-[#101521] bg-[#141C2E] shadow-[0_2px_0_#090D16]"
                 />
-                <span className="absolute -bottom-1 -right-1 px-1 py-[1px] rounded-md bg-[#101521] border border-[#38BDF8]/80 text-[8.5px] sm:text-[9.5px] font-black text-[#38BDF8] font-mono-num leading-none">
-                  Lv.{level}
+                <span className="absolute -bottom-1 -right-1 px-1 py-[1px] rounded-md bg-[#101521] border border-[#FFD426]/85 text-[8.5px] sm:text-[9.5px] font-black text-[#FFD426] font-mono-num leading-none">
+                  Lv.{savedAccountLevel}
                 </span>
               </div>
 
@@ -317,11 +346,11 @@ export default function InGameHUD({
               </div>
             </div>
 
-            {/* Row 2: Level Progress Bar (shows how much XP is needed for next level) */}
+            {/* Row 2: In-Match Run Power Progress Bar */}
             <div className="flex flex-col gap-0.5">
               <div className="flex items-center justify-between text-[9px] sm:text-[10px] font-extrabold leading-none text-slate-200">
-                <span className="uppercase tracking-wide text-[#FFD426]">Next Lv.{level + 1}</span>
-                <span className="font-mono-num text-slate-300">{xpNeeded} XP left</span>
+                <span className="uppercase tracking-wide text-[#FFD426]">Run Lv.{matchLevel} → {matchLevel + 1}</span>
+                <span className="font-mono-num text-slate-300">{xpNeeded} XP</span>
               </div>
               <div className="cartoon-well h-1.5 sm:h-2 w-full rounded-full overflow-hidden">
                 <div
@@ -386,9 +415,9 @@ export default function InGameHUD({
                 <div className="flex items-center justify-between font-bold" style={{ color: vfxTheme.brightCss }}>
                   <span className="flex items-center gap-1">
                     <Shield className="w-3 h-3 sm:w-3.5 sm:h-3.5" style={{ color: vfxTheme.cssHex }} />
-                    <span>Shield ({hud.shieldCount})</span>
+                    <span>Defense</span>
                   </span>
-                  <span className="font-mono-num">{(hud.shieldTimer || 0).toFixed(0)}s</span>
+                  <span className="font-mono-num">{(hud.shieldTimer || 0).toFixed(1)}s</span>
                 </div>
               )}
               {hasSpeed && (
@@ -819,10 +848,53 @@ export default function InGameHUD({
             <h2 className="font-display text-2xl [@media(max-height:520px)]:text-lg font-bold text-[#FFFDF7] comic-stroke-sm mb-1">
               Paused
             </h2>
-            <p className="text-xs text-slate-300 font-bold mb-5 [@media(max-height:520px)]:mb-3 font-mono-num">
-              Time: {formatTime(hud?.matchTime)} · Kills: {hud?.kills ?? 0}
+            <p className="text-xs text-slate-300 font-bold mb-3.5 [@media(max-height:520px)]:mb-2 font-mono-num">
+              Time: {formatTime(hud?.matchTime)} · Kills: {hud?.kills ?? 0} · Lv.{savedAccountLevel}
             </p>
-            <div className="flex flex-col gap-2.5 [@media(max-height:520px)]:gap-2">
+
+            {/* Pause Menu Player Name Editor */}
+            <form
+              onSubmit={handleSavePauseName}
+              className="cartoon-card rounded-2xl p-2.5 [@media(max-height:520px)]:p-2 mb-3 [@media(max-height:520px)]:mb-2 text-left"
+            >
+              <label className="flex items-center justify-between text-[10px] font-extrabold uppercase tracking-wider text-slate-300 mb-1.5 [@media(max-height:520px)]:mb-1">
+                <span className="flex items-center gap-1">
+                  <Pencil className="w-3 h-3 text-[#FFD426]" />
+                  <span>Player Name</span>
+                </span>
+                {pauseNameSaved && (
+                  <span className="text-[#4ADE80] flex items-center gap-0.5 normal-case">
+                    <Check className="w-3 h-3" />
+                    Saved!
+                  </span>
+                )}
+              </label>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  maxLength={16}
+                  value={pauseNameDraft}
+                  onChange={(e) => {
+                    setPauseNameDraft(e.target.value.slice(0, 16));
+                    if (pauseNameSaved) setPauseNameSaved(false);
+                  }}
+                  onKeyDown={(e) => {
+                    e.stopPropagation();
+                  }}
+                  placeholder="Enter your name"
+                  className="cartoon-well flex-1 min-w-0 h-9 [@media(max-height:520px)]:h-8 px-2.5 rounded-xl focus:border-[#FFD426] outline-none text-xs font-extrabold text-[#FFFDF7] placeholder:text-slate-400"
+                />
+                <button
+                  type="submit"
+                  className="cartoon-btn-sm h-9 [@media(max-height:520px)]:h-8 px-3 rounded-xl bg-gradient-to-b from-[#34D399] to-[#10B981] text-[#052014] font-display font-bold text-xs flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Save</span>
+                </button>
+              </div>
+            </form>
+
+            <div className="flex flex-col gap-2.5 [@media(max-height:520px)]:gap-1.5">
               <button
                 onClick={onTogglePause}
                 className="cartoon-btn w-full h-11 [@media(max-height:520px)]:h-9 rounded-2xl bg-gradient-to-b from-[#FF8E2B] to-[#EA580C] text-[#FFFDF7] font-display font-bold text-base flex items-center justify-center gap-2 cursor-pointer comic-stroke-sm"

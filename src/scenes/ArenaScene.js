@@ -243,8 +243,10 @@ export class ArenaScene extends Phaser.Scene {
     if (!isDemo) {
       // Keyboard & Pointer controls (disabled during background main menu tutorial)
       this.cursors = this.input.keyboard.createCursorKeys();
-      this.wasd = this.input.keyboard.addKeys('W,A,S,D,ESC,SPACE');
-      this.shiftKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.SHIFT);
+      this.wasd = this.input.keyboard.addKeys('W,A,S,D,ESC,SPACE', false);
+      this.shiftKey = this.input.keyboard.addKey(Phaser.Input.Keyboard.KeyCodes.SHIFT, false);
+      // Do not capture W/A/S/D/Space/Arrows globally so players can type freely in the Pause Name input
+      this.input.keyboard.clearCaptures();
 
       this._onWinKeyDown = (ev) => {
         const tag = document.activeElement?.tagName;
@@ -296,6 +298,8 @@ export class ArenaScene extends Phaser.Scene {
       document.addEventListener('visibilitychange', this._onWinVisibility);
 
       this.input.keyboard.on('keydown-ESC', () => {
+        const tag = document.activeElement?.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA') return;
         this.bridge?.onTogglePause?.();
       });
 
@@ -1533,7 +1537,12 @@ export class ArenaScene extends Phaser.Scene {
         view.body.setScale(bodyScale * 0.5);
       }
 
-      const displayLevel = Math.max(1, Math.floor(Number(p.accountLevel) || 1));
+      const bridgeAccountLvl = isLocal ? Number(this.bridge?.getAccountLevel?.() || 1) : 1;
+      const displayLevel = Math.max(
+        1,
+        Math.floor(Number(p.accountLevel) || 1),
+        isLocal ? Math.floor(bridgeAccountLvl) : 1
+      );
       if (view.lastLevel !== displayLevel) {
         view.lastLevel = displayLevel;
         view.lvlBadge.setText(`Lv.${displayLevel}`);
@@ -2041,25 +2050,31 @@ export class ArenaScene extends Phaser.Scene {
 
     state.orbs?.forEach((o, id) => {
       let item = this.orbViews.get(id);
+      const tex =
+        o.kind === 'sword'
+          ? 'orb_sword'
+          : o.kind === 'shield'
+          ? 'orb_shield'
+          : o.kind === 'speed_potion'
+          ? 'orb_speed_potion'
+          : o.kind === 'magnet'
+          ? 'orb_magnet'
+          : o.kind === 'coin_large'
+          ? 'orb_coin_large'
+          : 'orb_coin';
+      const isPowerup = o.kind === 'shield' || o.kind === 'speed_potion' || o.kind === 'magnet';
+      const depth = isPowerup ? 26 : o.kind === 'sword' ? 24 : 20;
+      const targetScale = isPowerup ? 0.54 * orbBoost : o.kind === 'sword' ? 0.56 * swordBoost : 0.453 * orbBoost;
       if (!item) {
-        const tex =
-          o.kind === 'sword'
-            ? 'orb_sword'
-            : o.kind === 'shield'
-            ? 'orb_shield'
-            : o.kind === 'speed_potion'
-            ? 'orb_speed_potion'
-            : o.kind === 'magnet'
-            ? 'orb_magnet'
-            : o.kind === 'coin_large'
-            ? 'orb_coin_large'
-            : 'orb_coin';
-        const isPowerup = o.kind === 'shield' || o.kind === 'speed_potion' || o.kind === 'magnet';
-        const depth = isPowerup ? 26 : o.kind === 'sword' ? 24 : 20;
         const img = this.orbPool.acquire(tex, o.x, o.y, depth);
-        img.setScale(isPowerup ? 0.54 * orbBoost : o.kind === 'sword' ? 0.56 * swordBoost : 0.453 * orbBoost);
+        img.setScale(targetScale);
         item = { img, stamp, kind: o.kind, renderX: o.x, renderY: o.y };
         this.orbViews.set(id, item);
+      } else if (item.kind !== o.kind) {
+        item.kind = o.kind;
+        item.img.setTexture(tex);
+        item.img.setDepth(depth);
+        item.img.setScale(targetScale);
       }
       item.stamp = stamp;
 
