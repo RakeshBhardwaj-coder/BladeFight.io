@@ -72,9 +72,7 @@ function getConfiguredRemoteEndpoint() {
   const envUrl = normalizeEndpointUrl(import.meta.env.VITE_COLYSEUS_URL);
   const host = typeof window !== 'undefined' ? String(window.location?.hostname || '').toLowerCase() : '';
   const isLiveStaticHost =
-    host === 'playbladefight.web.app' ||
-    host === 'playbladefight.firebaseapp.com' ||
-    /(^|\.)(itch\.io|itch\.zone|hwcdn\.net)$/i.test(host);
+    /(^|\.)(web\.app|firebaseapp\.com|itch\.io|itch\.zone|hwcdn\.net)$/i.test(host);
   const raw = overrideUrl || envUrl || (isLiveStaticHost ? DEFAULT_LIVE_COLYSEUS_URL : '');
   if (!raw) return '';
   // Avoid Mixed Content blocks when an https:// page has a non-local ws:// env URL

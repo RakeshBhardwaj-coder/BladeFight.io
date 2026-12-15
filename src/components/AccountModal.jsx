@@ -35,6 +35,7 @@ export default function AccountModal({
   const [copiedUid, setCopiedUid] = useState(false);
 
   const levelState = useMemo(() => computeLevelState(profile?.xp || 0), [profile?.xp]);
+  const displayLevel = Math.max(1, Number(profile?.accountLevel) || 1, levelState.level);
   const isGuest = !authUser || Boolean(authUser.isAnonymous);
   const uid = authUser?.uid || profile?.uid || 'local-player';
   const googleSupported = useMemo(() => isGoogleSignInSupportedEnvironment(), []);
@@ -141,7 +142,7 @@ export default function AccountModal({
                     )}
                   </div>
                   <span className="absolute -bottom-1 -right-1 px-2 py-0.5 rounded-full bg-gradient-to-b from-[#FFD426] to-[#F59E0B] border-2 border-[#101521] font-mono-num text-[11px] font-black text-[#2E1900] shadow-[0_2px_0_#0A0E17]">
-                    Lv.{levelState.level}
+                    Lv.{displayLevel}
                   </span>
                 </div>
 
@@ -181,7 +182,7 @@ export default function AccountModal({
             <div className="cartoon-well rounded-2xl p-3 space-y-2">
               <div className="flex items-center justify-between text-xs font-extrabold">
                 <span className="text-[#FFD426]">
-                  Level {levelState.level} Progress
+                  Level {displayLevel} Progress
                 </span>
                 <span className="font-mono-num text-slate-100">
                   {levelState.xpIntoLevel.toLocaleString()} / {levelState.xpNeededForNext.toLocaleString()} XP
@@ -195,7 +196,7 @@ export default function AccountModal({
               </div>
               <div className="flex items-center justify-between text-[11px] font-bold text-slate-300">
                 <span>Total XP: {levelState.totalXp.toLocaleString()}</span>
-                <span className="text-[#38BDF8]">{levelState.xpRemaining.toLocaleString()} XP to Lv. {levelState.level + 1}</span>
+                <span className="text-[#38BDF8]">{levelState.xpRemaining.toLocaleString()} XP to Lv. {displayLevel + 1}</span>
               </div>
             </div>
           </div>
@@ -204,7 +205,7 @@ export default function AccountModal({
           <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
             <div className="cartoon-card rounded-2xl p-3.5 text-center flex flex-col items-center justify-center">
               <div className="font-mono-num text-xl sm:text-2xl font-black text-[#FFD426]">
-                {levelState.level}
+                {displayLevel}
               </div>
               <div className="text-[11px] font-bold text-slate-300 mt-0.5">Level</div>
             </div>

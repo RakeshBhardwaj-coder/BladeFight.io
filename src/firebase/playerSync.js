@@ -362,8 +362,16 @@ export function isGoogleSignInSupportedEnvironment() {
 
 export function mapFirebaseAuthError(err) {
   const code = String(err?.code || err?.message || '').toLowerCase();
-  if (code.includes('unauthorized-domain')) {
-    return 'Google Sign-In is unavailable on embedded game hosts. Your progress is automatically saved on this device!';
+  if (code.includes('unauthorized-domain') || code.includes('invalid_continue_uri')) {
+    const host = typeof window !== 'undefined' ? String(window.location?.hostname || '').toLowerCase() : '';
+    const isEmbeddedHost = /(^|\.)(itch\.io|itch\.zone|hwcdn\.net)$/i.test(host);
+    if (isEmbeddedHost) {
+      return 'Google Sign-In is unavailable on embedded game hosts. Your progress is automatically saved on this device!';
+    }
+    const projectId = String(auth?.app?.options?.projectId || '').trim();
+    return host
+      ? `Domain "${host}" is not authorized for Google Sign-In on Firebase project "${projectId || 'current'}". Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains.`
+      : 'This domain is not authorized for Google Sign-In yet. Your progress is automatically saved on this device.';
   }
   if (code.includes('operation-not-supported-in-this-environment')) {
     return 'Embedded browser mode detected. Your progress is automatically saved locally on this device.';
@@ -405,10 +413,19 @@ export async function signInPlayerWithGoogle() {
       return { user: cred.user, linked: true };
     } catch (err) {
       const code = String(err?.code || '');
-      if (code === 'auth/credential-already-in-use' || code === 'auth/email-already-in-use') {
-        const res = await signInWithPopup(auth, googleProvider);
-        await trackGameEvent('login', { method: 'google_existing' });
-        return { user: res.user, linked: false };
+      if (
+        code === 'auth/credential-already-in-use' ||
+        code === 'auth/email-already-in-use' ||
+        code === 'auth/provider-already-linked' ||
+        code === 'auth/operation-not-allowed'
+      ) {
+        try {
+          const res = await signInWithPopup(auth, googleProvider);
+          await trackGameEvent('login', { method: 'google_existing' });
+          return { user: res.user, linked: false };
+        } catch (fallbackErr) {
+          throw new Error(mapFirebaseAuthError(fallbackErr));
+        }
       }
       throw new Error(mapFirebaseAuthError(err));
     }
