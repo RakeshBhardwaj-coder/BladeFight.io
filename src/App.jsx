@@ -2334,12 +2334,17 @@ export default function App() {
           </div>
 
           {/* Center Playful Cartoon Loader + 0%->100% + 3-2-1-GO Countdown */}
-          <div className="cartoon-panel animate-cartoon-pop rounded-[2rem] px-7 py-6 sm:px-10 sm:py-8 flex flex-col items-center text-center max-w-sm w-full gap-4">
+          <div className="cartoon-panel animate-cartoon-pop rounded-[2rem] px-7 py-5 sm:px-10 sm:py-7 [@media(max-height:520px)]:px-5 [@media(max-height:520px)]:py-3 flex flex-col items-center text-center max-w-sm w-full gap-3 [@media(max-height:520px)]:gap-2">
+            <img
+              src="./assets/aistudio/Gamezone_Dabhr__Logo_for_games_aed33f11.png"
+              alt="Gamezone Dabhra"
+              className="w-48 sm:w-56 [@media(max-height:520px)]:w-36 max-h-16 [@media(max-height:520px)]:max-h-10 object-contain drop-shadow-[0_4px_12px_rgba(0,0,0,0.65)] pointer-events-none select-none"
+            />
             <div className="relative flex items-center justify-center">
               {countdownLabel ? (
                 <div
                   key={countdownLabel}
-                  className={`animate-cartoon-pop w-28 h-28 rounded-full border-[4px] border-[#101521] shadow-[inset_0_5px_0_rgba(255,255,255,0.42),0_7px_0_#090D16] flex items-center justify-center ${
+                  className={`animate-cartoon-pop w-24 h-24 sm:w-28 sm:h-28 [@media(max-height:520px)]:w-16 [@media(max-height:520px)]:h-16 rounded-full border-[4px] border-[#101521] shadow-[inset_0_5px_0_rgba(255,255,255,0.42),0_7px_0_#090D16] flex items-center justify-center ${
                     countdownLabel === 'GO!'
                       ? 'bg-gradient-to-b from-[#4ADE80] via-[#22C55E] to-[#16A34A]'
                       : 'bg-gradient-to-b from-[#FFD426] via-[#FBBF24] to-[#F59E0B]'
@@ -2347,22 +2352,24 @@ export default function App() {
                 >
                   <span
                     className={`font-display font-bold comic-stroke leading-none ${
-                      countdownLabel === 'GO!' ? 'text-4xl text-[#FFFDF7]' : 'text-6xl text-[#FFFDF7]'
+                      countdownLabel === 'GO!'
+                        ? 'text-3xl sm:text-4xl [@media(max-height:520px)]:text-2xl text-[#FFFDF7]'
+                        : 'text-5xl sm:text-6xl [@media(max-height:520px)]:text-3xl text-[#FFFDF7]'
                     }`}
                   >
                     {countdownLabel}
                   </span>
                 </div>
               ) : (
-                <div className="animate-cartoon-wobble w-24 h-24 rounded-full bg-gradient-to-b from-[#FF8E2B] via-[#F97316] to-[#EA580C] border-[4px] border-[#101521] shadow-[inset_0_4px_0_rgba(255,255,255,0.4),0_6px_0_#090D16] flex items-center justify-center">
-                  <Swords className="w-12 h-12 text-[#FFFDF7] drop-shadow-[0_3px_0_#101521]" />
+                <div className="animate-cartoon-wobble w-20 h-20 sm:w-24 sm:h-24 [@media(max-height:520px)]:w-14 [@media(max-height:520px)]:h-14 rounded-full bg-gradient-to-b from-[#FF8E2B] via-[#F97316] to-[#EA580C] border-[4px] border-[#101521] shadow-[inset_0_4px_0_rgba(255,255,255,0.4),0_6px_0_#090D16] flex items-center justify-center">
+                  <Swords className="w-10 h-10 sm:w-12 sm:h-12 [@media(max-height:520px)]:w-7 [@media(max-height:520px)]:h-7 text-[#FFFDF7] drop-shadow-[0_3px_0_#101521]" />
                 </div>
               )}
             </div>
 
             <div className="flex flex-col items-center">
               <BladeFightLogo size="sm" />
-              <p className="mt-2 font-sans text-sm font-semibold text-[#34D399]">
+              <p className="mt-1.5 font-sans text-xs sm:text-sm font-semibold text-[#34D399]">
                 {loadingStage}
               </p>
             </div>

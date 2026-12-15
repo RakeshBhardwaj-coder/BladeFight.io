@@ -132,6 +132,36 @@
         font-weight: 800;
         color: #fde047;
       }
+      .bf-boot-studio-logo {
+        width: min(270px, 76vw);
+        max-height: 92px;
+        height: auto;
+        object-fit: contain;
+        filter: drop-shadow(0 6px 18px rgba(0, 0, 0, 0.65));
+        user-select: none;
+        pointer-events: none;
+      }
+      @media (max-height: 500px) {
+        .bf-boot-card {
+          gap: 10px;
+        }
+        .bf-boot-studio-logo {
+          width: min(210px, 56vw);
+          max-height: 62px;
+        }
+        .bf-boot-emblem {
+          width: 54px;
+          height: 54px;
+          border-radius: 16px;
+        }
+        .bf-boot-emblem svg {
+          width: 30px;
+          height: 30px;
+        }
+        .bf-boot-title {
+          font-size: 24px;
+        }
+      }
       @keyframes bfBootPulse {
         0%, 100% { transform: scale(1) rotate(0deg); }
         50% { transform: scale(1.05) rotate(2deg); }
@@ -145,6 +175,12 @@
   <body class="bg-[#0B0F17] text-slate-100 antialiased select-none overflow-hidden">
     <div id="bf-boot-loader" role="status" aria-live="polite" aria-label="Loading Blade Fight">
       <div class="bf-boot-card">
+        <img
+          src="./assets/aistudio/Gamezone_Dabhr__Logo_for_games_aed33f11.png"
+          alt="Gamezone Dabhra"
+          class="bf-boot-studio-logo"
+          decoding="async"
+        />
         <div class="bf-boot-emblem" aria-hidden="true">
           <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="#fef9c3" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
             <polyline points="14.5 17.5 3 6 3 3 6 3 17.5 14.5"></polyline>
