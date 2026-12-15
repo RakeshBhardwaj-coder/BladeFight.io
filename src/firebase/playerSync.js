@@ -1,11 +1,13 @@
 import {
   EmailAuthProvider,
   createUserWithEmailAndPassword,
+  getRedirectResult,
   linkWithCredential,
   linkWithPopup,
   onAuthStateChanged,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updateProfile,
 } from 'firebase/auth';
@@ -337,7 +339,31 @@ export function initFirebaseAuthSession({ onUserChanged } = {}) {
   const unsub = onAuthStateChanged(auth, (user) => {
     onUserChanged?.(user || null);
   });
+  // Complete any pending Google sign-in redirect on standalone Firebase Hosting
+  if (isStandaloneFirebaseHosting()) {
+    getRedirectResult(auth)
+      .then((res) => {
+        if (res?.user) {
+          trackGameEvent('login', { method: 'google_redirect' });
+          onUserChanged?.(res.user);
+        }
+      })
+      .catch(() => {
+        // Ignore stale or cancelled redirect states
+      });
+  }
   return unsub;
+}
+
+function isStandaloneFirebaseHosting() {
+  if (typeof window === 'undefined') return false;
+  try {
+    if (window.self !== window.top) return false;
+    const host = String(window.location?.hostname || '').toLowerCase();
+    return /(^|\.)(web\.app|firebaseapp\.com)$/i.test(host);
+  } catch {
+    return false;
+  }
 }
 
 export function isGoogleSignInSupportedEnvironment() {
@@ -435,6 +461,14 @@ export async function signInPlayerWithGoogle() {
     await trackGameEvent('login', { method: 'google' });
     return { user: res.user, linked: false };
   } catch (err) {
+    const code = String(err?.code || '').toLowerCase();
+    if (
+      isStandaloneFirebaseHosting() &&
+      (code.includes('popup-blocked') || code.includes('operation-not-supported-in-this-environment'))
+    ) {
+      await signInWithRedirect(auth, googleProvider);
+      return { user: null, linked: false, redirected: true };
+    }
     throw new Error(mapFirebaseAuthError(err));
   }
 }

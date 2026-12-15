@@ -53,6 +53,14 @@ import {
 import { multiplayerClient } from './multiplayer/MultiplayerClient.js';
 import { gamepadManager } from './systems/GamepadManager.js';
 import {
+  isFullscreenActive,
+  isFullscreenApiSupported,
+  isTouchMobileDevice,
+  requestGameFullscreen,
+  subscribeFullscreenChange,
+  toggleGameFullscreen,
+} from './utils/fullscreen.js';
+import {
   clearBrowserRoomUrl,
   parseInviteFromLocation,
   parseInviteInput,
@@ -150,6 +158,51 @@ export default function App() {
   accountLevelRef.current = savedAccountLevel;
 
   const activeMenuMapId = profile.selectedMap || selectedMap || 'deep_moss';
+
+  const [isFullscreen, setIsFullscreen] = useState(() => isFullscreenActive());
+  const canToggleFullscreen = useMemo(() => isFullscreenApiSupported(), []);
+  const userExitedFullscreenRef = useRef(false);
+
+  useEffect(() => {
+    return subscribeFullscreenChange((active) => {
+      setIsFullscreen(active);
+    });
+  }, []);
+
+  const enterMobileFullscreenOnPlay = useCallback(() => {
+    if (!isTouchMobileDevice()) return;
+    userExitedFullscreenRef.current = false;
+    void requestGameFullscreen({ lockLandscape: true });
+  }, []);
+
+  const handleToggleFullscreen = useCallback(async () => {
+    soundEngine.play('click');
+    const wasActive = isFullscreenActive();
+    const nowActive = await toggleGameFullscreen();
+    if (wasActive && !nowActive) {
+      userExitedFullscreenRef.current = true;
+    } else if (nowActive) {
+      userExitedFullscreenRef.current = false;
+    }
+    setIsFullscreen(nowActive);
+  }, []);
+
+  // Keep mobile gameplay in fullscreen (hides top URL bar) if user taps arena after swiping bar down
+  useEffect(() => {
+    if (screen !== 'playing' || paused || !isTouchMobileDevice()) return undefined;
+    const onArenaInteract = (ev) => {
+      if (userExitedFullscreenRef.current || isFullscreenActive()) return;
+      const target = ev.target;
+      if (target && typeof target.closest === 'function' && target.closest('button, input, textarea, a')) {
+        return;
+      }
+      void requestGameFullscreen({ lockLandscape: true });
+    };
+    window.addEventListener('pointerdown', onArenaInteract, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', onArenaInteract);
+    };
+  }, [screen, paused]);
 
   // Keep live menu background simulation running smoothly while customizing Face, Arena, or Sword
   useEffect(() => {
@@ -767,6 +820,7 @@ export default function App() {
   // Instant Offline Solo Play (never forces a multiplayer server room unless user creates/joins one)
   const handlePlaySolo = () => {
     if (joiningOnline) return;
+    enterMobileFullscreenOnPlay();
     soundEngine.unlock();
     soundEngine.play('roomJoin');
     cancelRespawnCountdown();
@@ -779,6 +833,7 @@ export default function App() {
   // Explicit Online Play (used only when rejoining/entering online multiplayer rooms)
   const handlePlayOnline = async () => {
     if (joiningOnline) return;
+    enterMobileFullscreenOnPlay();
     soundEngine.unlock();
     soundEngine.play('roomJoin');
     cancelRespawnCountdown();
@@ -953,6 +1008,7 @@ export default function App() {
   };
 
   const handleCreateFriendRoom = async (mapChoice) => {
+    enterMobileFullscreenOnPlay();
     soundEngine.unlock();
     soundEngine.play('roomJoin');
     const playerName = commitPlayerName(nameInput);
@@ -988,6 +1044,7 @@ export default function App() {
   };
 
   const handleJoinFriendCode = async (rawCode) => {
+    enterMobileFullscreenOnPlay();
     soundEngine.unlock();
     soundEngine.play('roomJoin');
     const playerName = commitPlayerName(nameInput);
@@ -1007,6 +1064,7 @@ export default function App() {
   };
 
   const handleJoinOpenRoom = async (roomId) => {
+    enterMobileFullscreenOnPlay();
     soundEngine.unlock();
     soundEngine.play('roomJoin');
     const playerName = commitPlayerName(nameInput);
@@ -1041,6 +1099,7 @@ export default function App() {
     if (matchEndedRef.current || localSimRef.current?.phase === 'ended') {
       return;
     }
+    enterMobileFullscreenOnPlay();
     boostRef.current = false;
     sceneRef.current?.resetControls?.();
     clearDeathDelay();
@@ -1900,6 +1959,9 @@ export default function App() {
               soundEngine.play('click');
               return commitPlayerName(nextName);
             }}
+            isFullscreen={isFullscreen}
+            canToggleFullscreen={canToggleFullscreen}
+            onToggleFullscreen={handleToggleFullscreen}
             gamepadConnected={gamepadConnected}
             onActivateNitro={() => localSimRef.current?.activateNitro?.()}
           />

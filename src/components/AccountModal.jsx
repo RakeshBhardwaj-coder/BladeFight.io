@@ -65,6 +65,10 @@ export default function AccountModal({
     setSuccessMsg('');
     try {
       const res = await signInPlayerWithGoogle();
+      if (res?.redirected) {
+        setSuccessMsg('Redirecting to Google Sign-In...');
+        return;
+      }
       await onAuthSynced?.(res.user);
       setSuccessMsg(
         res.linked ? 'Progress linked to your Google account!' : 'Signed in with Google! Cloud sync active.'

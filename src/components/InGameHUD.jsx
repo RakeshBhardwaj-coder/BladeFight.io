@@ -6,6 +6,8 @@ import {
   Flame,
   LogOut,
   Magnet,
+  Maximize2,
+  Minimize2,
   Pause,
   Pencil,
   Play,
@@ -214,6 +216,9 @@ export default function InGameHUD({
   onChoosePerk,
   onTriggerDash,
   onUpdatePlayerName,
+  isFullscreen = false,
+  canToggleFullscreen = false,
+  onToggleFullscreen,
   gamepadConnected = false,
   respawnCountdown = null,
 }) {
@@ -552,6 +557,22 @@ export default function InGameHUD({
                 <span className="inline whitespace-nowrap">
                   {hud?.roomCode ? hud.roomCode : 'Invite'}
                 </span>
+              </button>
+            )}
+
+            {canToggleFullscreen && (
+              <button
+                type="button"
+                onClick={onToggleFullscreen}
+                aria-label={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
+                title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+                className="cartoon-btn-sm w-8 h-8 sm:w-9 sm:h-9 md:w-10 md:h-10 [@media(max-height:520px)]:w-8 [@media(max-height:520px)]:h-8 rounded-xl sm:rounded-2xl bg-[#253352] hover:bg-[#31446D] flex items-center justify-center text-[#FFFDF7] cursor-pointer"
+              >
+                {isFullscreen ? (
+                  <Minimize2 className="w-4 h-4 text-[#38BDF8]" />
+                ) : (
+                  <Maximize2 className="w-4 h-4 text-[#38BDF8]" />
+                )}
               </button>
             )}
 
