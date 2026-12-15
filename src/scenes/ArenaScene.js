@@ -19,6 +19,7 @@ import {
   TransientRingPool,
 } from '../systems/ObjectPool.js';
 import { getBotRandomFaceCanvases, getCachedCustomFaceDataUrl } from '../systems/FaceCustomizer.js';
+import { gamepadManager } from '../systems/GamepadManager.js';
 import { generateGameTextures } from '../systems/TextureGenerator.js';
 import { DEFAULT_DEATH_MESSAGE } from '../utils/sanitize.js';
 import {
@@ -52,7 +53,7 @@ export class ArenaScene extends Phaser.Scene {
     this.hitstopTimer = 0;
     this.deathSlowMoTimer = 0;
     this.slashArcs = [];
-    this.joystick = { active: false, pointerId: null, originX: 0, originY: 0, dx: 0, dy: 0 };
+    this.joystick = { active: false, pointerId: null, nativeId: null, originX: 0, originY: 0, dx: 0, dy: 0 };
     this.wasBossActive = false;
     this.spectateTargetId = null;
     this.camFocusX = null;
@@ -74,12 +75,48 @@ export class ArenaScene extends Phaser.Scene {
     this.killerTaunts = new Map();
     this._mobileScales = { faceBoost: 1, swordBoost: 1, orbitBoost: 1, orbBoost: 1 };
     this._wasDashKeyDown = false;
+    this._gpSnapshot = null;
     this.objectiveCleared = true;
     this.objectiveLabel = null;
   }
 
   setSpectateTarget(id) {
     this.spectateTargetId = id || null;
+  }
+
+  _isJoystickPointerStillDown() {
+    if (!this.joystick.active) return false;
+    const pointers = this.input?.manager?.pointers;
+    if (!Array.isArray(pointers)) return true;
+    for (let i = 0; i < pointers.length; i++) {
+      const ptr = pointers[i];
+      if (ptr && ptr.id === this.joystick.pointerId) {
+        return Boolean(ptr.isDown);
+      }
+    }
+    return false;
+  }
+
+  resetJoystick() {
+    const wasActive = this.joystick.active || this.joystick.dx !== 0 || this.joystick.dy !== 0;
+    this.joystick.active = false;
+    this.joystick.pointerId = null;
+    this.joystick.nativeId = null;
+    this.joystick.dx = 0;
+    this.joystick.dy = 0;
+    if (wasActive) {
+      this._flushQuickInput();
+    }
+  }
+
+  resetControls() {
+    this._pressedKeys.clear();
+    this._wasDashKeyDown = false;
+    this.input?.keyboard?.resetKeys?.();
+    this.resetJoystick();
+    if (this.bridge?.getLocalSim?.()) {
+      this.bridge.getLocalSim().setInput(0, 0, false, false);
+    }
   }
 
   init(data) {
@@ -223,17 +260,40 @@ export class ArenaScene extends Phaser.Scene {
         }
       };
       this._onWinBlur = () => {
-        this._pressedKeys.clear();
-        this.input?.keyboard?.resetKeys?.();
-        this.joystick.active = false;
-        this.joystick.pointerId = null;
-        this.joystick.dx = 0;
-        this.joystick.dy = 0;
-        this._flushQuickInput();
+        this.resetControls();
+      };
+      this._onWinVisibility = () => {
+        if (document.hidden) this.resetControls();
+      };
+      this._onWinPointerEnd = (ev) => {
+        if (!this.joystick.active) return;
+        if (this.joystick.nativeId == null || ev.pointerId === this.joystick.nativeId) {
+          this.resetJoystick();
+        }
+      };
+      this._onWinTouchEnd = (ev) => {
+        if (!this.joystick.active) return;
+        if (!ev.touches || ev.touches.length === 0) {
+          this.resetJoystick();
+          return;
+        }
+        if (this.joystick.nativeId != null && ev.changedTouches) {
+          for (let i = 0; i < ev.changedTouches.length; i++) {
+            if (ev.changedTouches[i].identifier === this.joystick.nativeId) {
+              this.resetJoystick();
+              return;
+            }
+          }
+        }
       };
       window.addEventListener('keydown', this._onWinKeyDown);
       window.addEventListener('keyup', this._onWinKeyUp);
       window.addEventListener('blur', this._onWinBlur);
+      window.addEventListener('pointerup', this._onWinPointerEnd, true);
+      window.addEventListener('pointercancel', this._onWinPointerEnd, true);
+      window.addEventListener('touchend', this._onWinTouchEnd, true);
+      window.addEventListener('touchcancel', this._onWinTouchEnd, true);
+      document.addEventListener('visibilitychange', this._onWinVisibility);
 
       this.input.keyboard.on('keydown-ESC', () => {
         this.bridge?.onTogglePause?.();
@@ -259,14 +319,25 @@ export class ArenaScene extends Phaser.Scene {
           // Do not open virtual joystick on right-click (reserved for Nitro Boost)
           return;
         }
-        if (this.joystick.active) return;
+        // Self-heal any stale pointer lock so a missed pointerup can NEVER freeze the joystick
+        if (this.joystick.active) {
+          if (this._isJoystickPointerStillDown() && pointer.id !== this.joystick.pointerId) {
+            return;
+          }
+          this.resetJoystick();
+        }
 
         const { anchorX, anchorY, padRadius } = this._getRightThumbAnchor(cam);
         const nearPad = showThumbControl && Math.hypot(pointer.x - anchorX, pointer.y - anchorY) <= padRadius + 40 * dpr;
         const maxThrow = Math.max(24 * dpr, padRadius - 10 * dpr);
         const deadzone = 6 * dpr;
+        const nativeId =
+          pointer.event?.pointerId ??
+          pointer.event?.changedTouches?.[0]?.identifier ??
+          null;
         this.joystick.active = true;
         this.joystick.pointerId = pointer.id;
+        this.joystick.nativeId = nativeId;
         this.joystick.originX = nearPad ? anchorX : pointer.x;
         this.joystick.originY = nearPad ? anchorY : pointer.y;
         this.joystick.dx = 0;
@@ -305,16 +376,17 @@ export class ArenaScene extends Phaser.Scene {
       });
 
       const releaseJoy = (pointer) => {
-        if (this.joystick.active && pointer.id === this.joystick.pointerId) {
-          this.joystick.active = false;
-          this.joystick.pointerId = null;
-          this.joystick.dx = 0;
-          this.joystick.dy = 0;
-          this._flushQuickInput();
+        if (this.joystick.active && (!pointer || pointer.id === this.joystick.pointerId)) {
+          this.resetJoystick();
         }
       };
       this.input.on('pointerup', releaseJoy);
       this.input.on('pointerupoutside', releaseJoy);
+      this.input.on('gameout', () => {
+        if (this.joystick.active && !this._isJoystickPointerStillDown()) {
+          this.resetJoystick();
+        }
+      });
     }
 
     // Subscribe to FX messages from server or local sim
@@ -349,6 +421,15 @@ export class ArenaScene extends Phaser.Scene {
       if (this._onWinKeyDown) window.removeEventListener('keydown', this._onWinKeyDown);
       if (this._onWinKeyUp) window.removeEventListener('keyup', this._onWinKeyUp);
       if (this._onWinBlur) window.removeEventListener('blur', this._onWinBlur);
+      if (this._onWinPointerEnd) {
+        window.removeEventListener('pointerup', this._onWinPointerEnd, true);
+        window.removeEventListener('pointercancel', this._onWinPointerEnd, true);
+      }
+      if (this._onWinTouchEnd) {
+        window.removeEventListener('touchend', this._onWinTouchEnd, true);
+        window.removeEventListener('touchcancel', this._onWinTouchEnd, true);
+      }
+      if (this._onWinVisibility) document.removeEventListener('visibilitychange', this._onWinVisibility);
     });
   }
 
@@ -394,6 +475,7 @@ export class ArenaScene extends Phaser.Scene {
   _isBoostPressed() {
     return Boolean(
       this.bridge?.getBoost?.() ||
+      this._gpSnapshot?.boost ||
       this._pressedKeys.has('Space') ||
       this._pressedKeys.has('ShiftLeft') ||
       this._pressedKeys.has('ShiftRight') ||
@@ -420,6 +502,10 @@ export class ArenaScene extends Phaser.Scene {
         dy /= kLen;
       }
       return { dx, dy };
+    }
+
+    if (this._gpSnapshot && (this._gpSnapshot.dx !== 0 || this._gpSnapshot.dy !== 0)) {
+      return { dx: this._gpSnapshot.dx, dy: this._gpSnapshot.dy };
     }
 
     if (this.joystick.active) {
@@ -496,6 +582,7 @@ export class ArenaScene extends Phaser.Scene {
           this.shakeTrauma = Math.min(0.35, this.shakeTrauma + 0.085);
           if (lp && Math.hypot((fx.x ?? 0) - lp.x, (fx.y ?? 0) - lp.y) <= 190) {
             this.hitstopTimer = Math.max(this.hitstopTimer, COMBAT_FEEL_TUNING.CLASH_HITSTOP_SEC);
+            gamepadManager.rumble(45, 0.22, 0.14);
           }
           soundEngine.play('clash');
         }
@@ -512,6 +599,7 @@ export class ArenaScene extends Phaser.Scene {
           if (!isDemo) {
             this.hitstopTimer = Math.max(this.hitstopTimer, COMBAT_FEEL_TUNING.PARRY_HITSTOP_SEC);
             this.shakeTrauma = Math.min(0.45, this.shakeTrauma + 0.18);
+            gamepadManager.rumble(95, 0.45, 0.35);
             soundEngine.play('parry');
           }
         }
@@ -520,6 +608,7 @@ export class ArenaScene extends Phaser.Scene {
         this.transientRings.push({ x: fx.x, y: fx.y, r: 46, color: dashCol, life: 0.18, maxLife: 0.18 });
         this.particlePool.burst(fx.x, fx.y, dashCol, 9, 180, reduced);
         if (!isDemo && (fx.playerId === localId || audible)) {
+          if (fx.playerId === localId) gamepadManager.rumble(45, 0.2, 0.12);
           soundEngine.play('dash');
         }
       } else if (fx.t === 'near_miss') {
@@ -708,6 +797,7 @@ export class ArenaScene extends Phaser.Scene {
           this.deathSlowMoTimer = 0.95;
           this.shakeTrauma = Math.min(0.85, this.shakeTrauma + 0.65);
           this.killZoomPunch = 1.32;
+          gamepadManager.rumble(260, 0.75, 0.85);
           soundEngine.play('playerDeath');
           this.showKillerTaunt(fx.killerId, tauntText);
         } else {
@@ -738,7 +828,16 @@ export class ArenaScene extends Phaser.Scene {
 
     const isDemo = Boolean(this.bridge?.isDemo?.());
 
-    // 1. Gather movement input (keyboard + instant DOM keys + analog virtual joystick)
+    // Self-heal stale touch joystick if pointer released over a DOM overlay (DeathScreen/Pause) or while dead
+    const preState = localSim || multiplayerClient.room?.state;
+    const preLocalId = localSim ? localSim.localId : multiplayerClient.room?.sessionId;
+    const preLocalAlive = Boolean(preState?.players?.get(preLocalId)?.alive);
+    if (this.joystick.active && (isDemo || !preLocalAlive || localSim?.paused || !this._isJoystickPointerStillDown())) {
+      this.resetJoystick();
+    }
+
+    // 1. Poll Gamepad + gather movement input (keyboard + gamepad analog/D-Pad + virtual joystick)
+    this._gpSnapshot = isDemo ? null : gamepadManager.read('arena');
     const { dx, dy } = isDemo ? { dx: 0, dy: 0 } : this._gatherMoveInput();
     const boostPressed = isDemo ? false : this._isBoostPressed();
     const inLen = Math.hypot(dx, dy);
@@ -746,7 +845,7 @@ export class ArenaScene extends Phaser.Scene {
     const normDy = inLen > 0.02 ? dy / Math.max(1, inLen) : 0;
 
     const dashPressed = !isDemo && (this._pressedKeys.has('KeyE') || this._pressedKeys.has('KeyF'));
-    const dashEdge = dashPressed && !this._wasDashKeyDown;
+    const dashEdge = (dashPressed && !this._wasDashKeyDown) || Boolean(this._gpSnapshot?.dashPressed);
     this._wasDashKeyDown = dashPressed;
     const attackPressed = !isDemo && this._pressedKeys.has('KeyJ');
     const blockPressed = !isDemo && (this._pressedKeys.has('KeyQ') || this._pressedKeys.has('KeyK'));
@@ -2720,7 +2819,8 @@ export class ArenaScene extends Phaser.Scene {
     const cam = this.cameras.main;
     const cssW = (cam?.width || window.innerWidth || 800) / dpr;
     const coarsePointer = typeof window !== 'undefined' && Boolean(window.matchMedia?.('(pointer: coarse)')?.matches);
-    const showTouchIdle = localAlive && (this._isTouchDevice || this._seenTouch || coarsePointer || cssW <= 1180);
+    const gamepadActive = gamepadManager.isRecentlyActive(10000);
+    const showTouchIdle = localAlive && !gamepadActive && (this._isTouchDevice || this._seenTouch || coarsePointer || cssW <= 1180);
     if (!this.joystick.active && !showTouchIdle) {
       if (!this.joyCleared) {
         this.joyGraphics.clear();

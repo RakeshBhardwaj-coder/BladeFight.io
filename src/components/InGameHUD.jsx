@@ -210,6 +210,7 @@ export default function InGameHUD({
   onLeaveMatch,
   onChoosePerk,
   onTriggerDash,
+  gamepadConnected = false,
   respawnCountdown = null,
 }) {
   const currentXp = Math.max(0, Math.floor(hud?.xp || 0));
@@ -668,7 +669,7 @@ export default function InGameHUD({
                     {choice.name}
                   </span>
                   <span className="hidden sm:inline-flex items-center justify-center w-4 h-4 rounded-md bg-[#0B101B] text-[9px] font-black text-slate-200 font-mono-num shrink-0">
-                    {idx + 1}
+                    {gamepadConnected ? (idx === 0 ? '◀' : idx === 1 ? '▲' : '▶') : idx + 1}
                   </span>
                 </div>
                 <div className="text-[9px] sm:text-[10px] font-bold text-slate-200 leading-snug line-clamp-2">
@@ -765,11 +766,11 @@ export default function InGameHUD({
             NITRO
           </span>
           <span className="hidden lg:inline [@media(max-height:560px)]:hidden text-[7.5px] text-white/45 font-bold leading-none">
-            SPACE
+            {gamepadConnected ? 'RT / A' : 'SPACE'}
           </span>
         </button>
 
-        {/* Tactile Dash & Parry Burst Button (E key or tap) */}
+        {/* Tactile Dash & Parry Burst Button (E key, B/LB on Gamepad, or tap) */}
         <button
           type="button"
           onPointerDown={(e) => {
@@ -806,7 +807,7 @@ export default function InGameHUD({
             {dashReady ? 'DASH' : `${dashCooldown.toFixed(1)}s`}
           </span>
           <span className="hidden lg:inline [@media(max-height:560px)]:hidden text-[7px] text-white/45 font-bold leading-none">
-            E
+            {gamepadConnected ? 'B / LB' : 'E'}
           </span>
         </button>
       </div>

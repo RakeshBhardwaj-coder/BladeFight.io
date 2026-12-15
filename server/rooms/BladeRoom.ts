@@ -4,6 +4,7 @@ import {
   ARENA_MAPS,
   ARENA_RADIUS,
   CHARACTERS,
+  FINAL_SHOWDOWN_REMAINING_SECONDS,
   MATCH_DURATION_SECONDS,
   MAX_ROOM_PARTICIPANTS,
   SWORD_SKINS,
@@ -725,8 +726,12 @@ export class BladeRoom extends Room<{
     }
     this.state.wave = Math.max(1, 1 + Math.floor(this.state.matchTime / 45));
 
-    // Check match end
-    if (remaining <= 0) {
+    // Check match end (time up OR final 30s last-survivor showdown)
+    let aliveCount = 0;
+    for (const p of this.state.players.values()) {
+      if (p.alive) aliveCount += 1;
+    }
+    if (remaining <= 0 || (remaining <= FINAL_SHOWDOWN_REMAINING_SECONDS && aliveCount <= 1 && this.state.players.size > 1)) {
       this.finishMatch();
       return;
     }
@@ -752,7 +757,7 @@ export class BladeRoom extends Room<{
       }
 
       if (!p.alive) {
-        if (p.respawnTimer > 0) {
+        if (p.respawnTimer > 0 && remaining > FINAL_SHOWDOWN_REMAINING_SECONDS) {
           p.respawnTimer = Math.fround(Math.max(0, p.respawnTimer - dt));
           if (p.isBot && p.respawnTimer <= 0) {
             this.respawnPlayer(sid);
@@ -1607,6 +1612,22 @@ export class BladeRoom extends Room<{
     // Notify human victim directly to open DeathScreen
     if (!victim.isBot) {
       const client = this.clients.find((c) => c.sessionId === victimId);
+      const remainingSec = Math.max(0, MATCH_DURATION_SECONDS - this.state.matchTime);
+      const canRespawn = remainingSec > FINAL_SHOWDOWN_REMAINING_SECONDS;
+      if (!canRespawn) {
+        let alivePlayers = 0;
+        let aliveHumans = 0;
+        for (const pl of this.state.players.values()) {
+          if (pl.alive) {
+            alivePlayers += 1;
+            if (!pl.isBot) aliveHumans += 1;
+          }
+        }
+        if (alivePlayers <= 1 || aliveHumans === 0) {
+          this.finishMatch();
+          return;
+        }
+      }
       client?.send('died', {
         killerId: attackerId || null,
         killerName,
@@ -1626,7 +1647,7 @@ export class BladeRoom extends Room<{
           ? `Bounty on ${this.bounty.targetName} · Claim +${this.bounty.rewardCoins} Coins!`
           : 'Arena heated up · Jump back in!',
         survivalTime: Math.floor(this.state.matchTime),
-        canRespawn: true,
+        canRespawn,
         isMultiplayer: true,
       });
     }

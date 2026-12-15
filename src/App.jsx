@@ -51,6 +51,7 @@ import {
   subscribeCloudPlayerLevel,
 } from './firebase/playerSync.js';
 import { multiplayerClient } from './multiplayer/MultiplayerClient.js';
+import { gamepadManager } from './systems/GamepadManager.js';
 import {
   clearBrowserRoomUrl,
   parseInviteFromLocation,
@@ -96,6 +97,7 @@ export default function App() {
   // Room & Game state
   const [isMultiplayer, setIsMultiplayer] = useState(false);
   const [joiningOnline, setJoiningOnline] = useState(false);
+  const [gamepadConnected, setGamepadConnected] = useState(false);
   const [hud, setHud] = useState(null);
   const [deathData, setDeathData] = useState(null);
   const [killerSpotlight, setKillerSpotlight] = useState(null);
@@ -124,6 +126,7 @@ export default function App() {
   const killConfirmTimerRef = useRef(null);
   const deathRevealTimerRef = useRef(null);
   const respawnSeqRef = useRef(0);
+  const matchEndedRef = useRef(false);
   const announcedPhaseRef = useRef('safe');
   const boostRef = useRef(false);
   const hudRef = useRef(hud);
@@ -228,6 +231,9 @@ export default function App() {
 
   const triggerDelayedGameOver = useCallback(
     (payload, { isLocal = false } = {}) => {
+      if (matchEndedRef.current) return;
+      boostRef.current = false;
+      sceneRef.current?.resetControls?.();
       cancelRespawnCountdown();
       clearDeathDelay();
       setDeathData(null);
@@ -240,8 +246,10 @@ export default function App() {
 
       deathRevealTimerRef.current = setTimeout(() => {
         deathRevealTimerRef.current = null;
+        if (matchEndedRef.current) return;
         setKillerSpotlight(null);
         sceneRef.current?.setSpectateTarget?.(null);
+        sceneRef.current?.resetControls?.();
         if (isLocal && payload?.canRespawn !== false && localSimRef.current) {
           localSimRef.current.paused = true;
         }
@@ -335,6 +343,8 @@ export default function App() {
         }
         localSimRef.current = null;
         boostRef.current = false;
+        matchEndedRef.current = false;
+        sceneRef.current?.resetControls?.();
         cancelRespawnCountdown();
         clearDeathDelay();
         setMatchDeathCount(0);
@@ -509,6 +519,12 @@ export default function App() {
 
   const handleMatchEnded = useCallback(
     (payload) => {
+      matchEndedRef.current = true;
+      boostRef.current = false;
+      sceneRef.current?.resetControls?.();
+      if (localSimRef.current) {
+        localSimRef.current.paused = true;
+      }
       soundEngine.play('victory');
       cancelRespawnCountdown();
       clearDeathDelay();
@@ -531,6 +547,7 @@ export default function App() {
         survivalTime: survVal,
         kills: killsVal,
         coins: coinsVal,
+        standings: Array.isArray(payload?.standings) ? payload.standings : [],
         canRespawn: false,
       });
 
@@ -648,6 +665,8 @@ export default function App() {
     (mapId, overrideName) => {
       multiplayerClient.leave(true);
       boostRef.current = false;
+      matchEndedRef.current = false;
+      sceneRef.current?.resetControls?.();
       setIsMultiplayer(false);
       cancelRespawnCountdown();
       clearDeathDelay();
@@ -770,6 +789,8 @@ export default function App() {
     if (joinedRoom) {
       localSimRef.current = null;
       boostRef.current = false;
+      matchEndedRef.current = false;
+      sceneRef.current?.resetControls?.();
       clearDeathDelay();
       setIsMultiplayer(true);
       setSelectedMap(joinedRoom.state?.mapId || chosenMap);
@@ -799,6 +820,8 @@ export default function App() {
 
   const handleTogglePause = useCallback(() => {
     soundEngine.play('click');
+    boostRef.current = false;
+    sceneRef.current?.resetControls?.();
     setPaused((prev) => {
       const next = !prev;
       if (localSimRef.current) localSimRef.current.paused = next;
@@ -866,6 +889,8 @@ export default function App() {
       });
     }
     boostRef.current = false;
+    matchEndedRef.current = false;
+    sceneRef.current?.resetControls?.();
     cancelRespawnCountdown();
     clearDeathDelay();
     localSimRef.current = null;
@@ -894,6 +919,8 @@ export default function App() {
       if (!room) return false;
       localSimRef.current = null;
       boostRef.current = false;
+      matchEndedRef.current = false;
+      sceneRef.current?.resetControls?.();
       cancelRespawnCountdown();
       clearDeathDelay();
       setIsMultiplayer(true);
@@ -966,6 +993,12 @@ export default function App() {
   };
 
   const executeAutoRespawn = useCallback(async () => {
+    // Never auto-respawn or auto-open a new game once the Arena Winner Panel has been triggered
+    if (matchEndedRef.current || localSimRef.current?.phase === 'ended') {
+      return;
+    }
+    boostRef.current = false;
+    sceneRef.current?.resetControls?.();
     clearDeathDelay();
     setDeathData(null);
     setAdNotice('');
@@ -1011,6 +1044,89 @@ export default function App() {
     );
   };
 
+  // Gamepad connection status + full controller support across Menu, In-Game Perks/Pause, and Death Screen
+  const gpStateRef = useRef({});
+  gpStateRef.current = {
+    screen,
+    paused,
+    deathData,
+    activeModal,
+    joiningOnline,
+    isMultiplayer,
+    pendingPerkOffer: hud?.pendingPerkOffer || null,
+    handlePlaySolo,
+    handlePlayOnline,
+    handleTogglePause,
+    handleChoosePerk,
+    executeAutoRespawn,
+    handleLeaveMatch,
+  };
+
+  useEffect(() => {
+    let firstSync = true;
+    const unsub = gamepadManager.subscribe(({ connected }) => {
+      setGamepadConnected(connected);
+      if (!firstSync && connected) {
+        handleBanner('Controller Connected!');
+      }
+      firstSync = false;
+    });
+
+    let rafId = 0;
+    const tickGamepadUi = () => {
+      const gp = gamepadManager.read('ui');
+      const st = gpStateRef.current;
+
+      if (gp.connected) {
+        if (gp.anyActivity) {
+          soundEngine.unlock();
+        }
+        // 1. Death / Match End screen: A / Start = Instant Respawn or New Match, B = Leave Arena
+        if (st.deathData) {
+          if (gp.confirmPressed) {
+            if (st.deathData.isMatchEnd || st.deathData.canRespawn === false) {
+              if (st.isMultiplayer) st.handlePlayOnline?.();
+              else st.handlePlaySolo?.();
+            } else {
+              st.executeAutoRespawn?.();
+            }
+          } else if (gp.cancelPressed) {
+            st.handleLeaveMatch?.();
+          }
+        } else if (st.screen === 'playing') {
+          // 2. Pause / Resume with Start (or B/A while paused)
+          if (gp.pausePressed || (st.paused && (gp.cancelPressed || gp.confirmPressed))) {
+            st.handleTogglePause?.();
+          } else if (!st.paused && st.pendingPerkOffer?.choices?.length) {
+            // 3. Mid-Run Perk Quick-Pick with D-Pad Left / Up / Right
+            const choices = st.pendingPerkOffer.choices;
+            if (gp.perkLeftPressed && choices[0]?.id) {
+              st.handleChoosePerk?.(choices[0].id);
+            } else if (gp.perkUpPressed && choices[1]?.id) {
+              st.handleChoosePerk?.(choices[1].id);
+            } else if (gp.perkRightPressed && choices[2]?.id) {
+              st.handleChoosePerk?.(choices[2].id);
+            }
+          }
+        } else if (st.screen === 'menu' && !st.activeModal && !st.joiningOnline) {
+          // 4. Main Menu: Press A / Start to jump straight into Solo PLAY!
+          if (gp.confirmPressed) {
+            st.handlePlaySolo?.();
+          }
+        } else if (st.activeModal && gp.cancelPressed) {
+          setActiveModal(null);
+        }
+      }
+      rafId = requestAnimationFrame(tickGamepadUi);
+    };
+    rafId = requestAnimationFrame(tickGamepadUi);
+
+    return () => {
+      unsub?.();
+      cancelAnimationFrame(rafId);
+    };
+  }, [handleBanner]);
+
   const isMuted = !profile.settings.musicEnabled && !profile.settings.sfxEnabled;
 
   return (
@@ -1036,444 +1152,651 @@ export default function App() {
             <div className="pointer-events-none fixed inset-0 z-[1] bg-[radial-gradient(circle_at_50%_34%,rgba(16,24,38,0.01)_0%,rgba(16,24,38,0.22)_64%,rgba(9,13,22,0.82)_100%)]" />
           </div>
 
-          {/* Scrollable Foreground Menu UI Layer so no buttons ever vanish on compact/mobile viewports */}
-          <div className="relative z-20 isolate w-full h-full overflow-y-auto overflow-x-hidden flex flex-col justify-between">
-            {/* Top Left Coins + Level Pill | Top Right Leaderboard, Account & Audio Controls */}
-            <div className="relative z-20 w-full flex items-center justify-between gap-2 px-3 sm:px-5 md:px-7 pt-2.5 sm:pt-3.5 [@media(max-height:680px)]:pt-2 shrink-0">
-              <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
-                <CoinTreasuryBadge
-                  coins={profile.coins}
-                  size="sm"
-                  showPlus
-                  onClick={() => {
-                    soundEngine.unlock();
-                    soundEngine.play('click');
-                    setActiveModal('shop');
-                  }}
-                />
+          {/* Dedicated Mobile Landscape Menu UI (Zero scrolling — PLAY! & all controls fit inside 100dvh) */}
+          {(() => {
+            const currentMap = ARENA_MAPS.find((m) => m.id === activeMenuMapId) || ARENA_MAPS[0];
+            const currentSkin = SWORD_SKINS.find((s) => s.id === profile.selectedSkin) || SWORD_SKINS[0];
+            const arenaPreviewUrl = getCartoonArenaPreviewUrl(currentMap.id);
+            const swordPreviewUrl = getCartoonSwordPreviewUrl(currentSkin.id);
+            const facePreviewUrl = getCharacterFacePreviewUrl(
+              profile.selectedCharacter,
+              customFacePreview,
+              Boolean(profile.customFace?.enabled && customFacePreview)
+            );
+            const handleClaimAdCoins = () => {
+              soundEngine.unlock();
+              soundEngine.play('click');
+              triggerRewardedAd(
+                '+250 Free Coins',
+                async () => {
+                  const res = await executeVerifiedRewardClaim({
+                    profile: profileRef.current,
+                    rewardType: 'ad_coins_250',
+                  });
+                  if (applyProgressionOutcome(res, '+250 Coins & +15 XP!')) {
+                    soundEngine.play('coin');
+                  }
+                },
+                ''
+              );
+            };
 
-                {/* Dynamic Player Level & Account Sync Pill */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundEngine.unlock();
-                    soundEngine.play('click');
-                    setActiveModal('account');
-                  }}
-                  title="Player Level, Account Sign-In & Coin History"
-                  aria-label={`Player Level ${levelState.level} Profile & Account`}
-                  className="cartoon-btn-sm h-9 px-2.5 sm:px-3 rounded-2xl bg-[#23304C] hover:bg-[#2F4168] text-[#FFFDF7] flex items-center gap-2 cursor-pointer shrink-0"
-                >
-                  <span className="w-6 h-6 rounded-xl bg-gradient-to-b from-[#FFD426] to-[#F59E0B] border-2 border-[#101521] text-[#2E1900] font-mono-num text-[11px] font-black flex items-center justify-center shrink-0">
-                    {levelState.level}
-                  </span>
-                  <div className="hidden xs:flex sm:flex flex-col items-start min-w-[54px] sm:min-w-[74px]">
-                    <div className="flex items-center justify-between w-full text-[10px] font-extrabold leading-none mb-1">
-                      <span className="text-[#FFD426]">LV.{levelState.level}</span>
-                      <span className="text-slate-300 font-mono-num hidden sm:inline">
-                        {levelState.progressPct}%
-                      </span>
-                    </div>
-                    <div className="w-full h-1.5 rounded-full bg-[#101521] overflow-hidden">
-                      <div
-                        className="h-full rounded-full bg-gradient-to-r from-[#34D399] to-[#FFD426] transition-all"
-                        style={{ width: `${Math.max(8, levelState.progressPct)}%` }}
+            return (
+              <>
+                {/* MOBILE LANDSCAPE DEDICATED SHELL (max-height: 540px & landscape) */}
+                <div className="hidden [@media(max-height:540px)_and_(orientation:landscape)]:flex relative z-20 isolate w-full h-[100dvh] overflow-hidden flex-col justify-between px-3 py-2 pointer-events-none">
+                  {/* Compact Top Strip: Coins + Level | Compact Logo | Leaderboard + Audio */}
+                  <div className="w-full flex items-center justify-between gap-2 shrink-0 pointer-events-auto">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <CoinTreasuryBadge
+                        coins={profile.coins}
+                        size="sm"
+                        showPlus
+                        onClick={() => {
+                          soundEngine.unlock();
+                          soundEngine.play('click');
+                          setActiveModal('shop');
+                        }}
                       />
-                    </div>
-                  </div>
-                  <User className={`w-4 h-4 shrink-0 ${authUser && !authUser.isAnonymous ? 'text-[#34D399]' : 'text-[#38BDF8]'}`} />
-                </button>
-              </div>
-
-              <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundEngine.unlock();
-                    soundEngine.play('click');
-                    setActiveModal('leaderboard');
-                  }}
-                  aria-label="Leaderboard"
-                  title="Leaderboard"
-                  className="cartoon-btn-sm w-9 h-9 sm:w-10 sm:h-10 md:w-11 md:h-11 rounded-2xl bg-[#253352] hover:bg-[#31446D] text-[#FFD426] flex items-center justify-center cursor-pointer"
-                >
-                  <Trophy className="w-4 h-4 sm:w-5 sm:h-5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundEngine.unlock();
-                    const nextMute = profile.settings.musicEnabled || profile.settings.sfxEnabled;
-                    updateProfile({
-                      ...profile,
-                      settings: { ...profile.settings, musicEnabled: !nextMute, sfxEnabled: !nextMute },
-                    });
-                  }}
-                  aria-label={isMuted ? 'Unmute Audio' : 'Mute Audio'}
-                  title={isMuted ? 'Unmute Audio' : 'Mute Audio'}
-                  className="cartoon-btn-sm w-9 h-9 sm:w-10 sm:h-10 md:w-11 md:h-11 rounded-2xl bg-[#253352] hover:bg-[#31446D] text-[#FFFDF7] flex items-center justify-center cursor-pointer"
-                >
-                  {isMuted ? <VolumeX className="w-4 h-4 sm:w-5 sm:h-5 text-rose-400" /> : <Volume2 className="w-4 h-4 sm:w-5 sm:h-5 text-[#FF8A1E]" />}
-                </button>
-              </div>
-            </div>
-
-            {banner && (
-              <div className="pointer-events-none fixed top-14 left-1/2 -translate-x-1/2 z-[62] cartoon-panel !bg-[#1E3B35] !border-[#34D399] rounded-2xl px-4 py-2 text-xs sm:text-sm font-display font-bold text-[#FFFDF7] comic-stroke-sm animate-cartoon-pop whitespace-nowrap">
-                {banner}
-              </div>
-            )}
-
-            {/* Main Menu Overlay: Clean Logo at Top, Unobstructed Live Arena Center, Dock at Bottom */}
-            <main className="relative z-10 w-full flex-1 max-w-xl md:max-w-2xl mx-auto px-3 sm:px-5 pb-3 sm:pb-5 [@media(max-height:680px)]:pb-2.5 flex flex-col justify-between items-center text-center pointer-events-none">
-              <div className="w-full flex flex-col items-center pt-1.5 sm:pt-2.5 [@media(max-height:680px)]:pt-1 shrink-0">
-                <div className="animate-cartoon-title relative inline-flex items-center justify-center rounded-[1.5rem] sm:rounded-[2rem] border-[3px] border-[#101521] bg-gradient-to-b from-[#2F4473] via-[#223257] to-[#16213B] px-5 py-2 sm:px-8 sm:py-3 [@media(max-height:660px)]:px-4 [@media(max-height:660px)]:py-1.5 shadow-[inset_0_3px_0_rgba(255,255,255,0.28),inset_0_-4px_0_rgba(9,13,22,0.55),0_7px_0_#090D16,0_14px_28px_rgba(0,0,0,0.55)] ring-2 ring-inset ring-[#FFD426]/25">
-                  {/* Top glossy comic highlight */}
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-x-6 sm:inset-x-8 top-1 h-1.5 rounded-full bg-white/15"
-                  />
-                  {/* Subtle warm center glow behind title */}
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute inset-1 rounded-[1.25rem] sm:rounded-[1.75rem] bg-[radial-gradient(ellipse_at_center,rgba(255,142,43,0.18)_0%,transparent_72%)]"
-                  />
-                  {/* Left & right arcade side bumper accents */}
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute -left-2 sm:-left-2.5 top-1/2 -translate-y-1/2 w-2.5 sm:w-3 h-6 sm:h-8 rounded-lg bg-gradient-to-b from-[#FFD426] via-[#FBBF24] to-[#EA580C] border-[2.5px] border-[#101521] shadow-[0_2px_0_#090D16]"
-                  />
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute -right-2 sm:-right-2.5 top-1/2 -translate-y-1/2 w-2.5 sm:w-3 h-6 sm:h-8 rounded-lg bg-gradient-to-b from-[#FFD426] via-[#FBBF24] to-[#EA580C] border-[2.5px] border-[#101521] shadow-[0_2px_0_#090D16]"
-                  />
-                  {/* 4 corner cartoon brass rivets */}
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute top-1.5 left-2 sm:top-2 sm:left-2.5 w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full bg-gradient-to-b from-[#FFF59D] to-[#F59E0B] border border-[#101521]"
-                  />
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute top-1.5 right-2 sm:top-2 sm:right-2.5 w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full bg-gradient-to-b from-[#FFF59D] to-[#F59E0B] border border-[#101521]"
-                  />
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute bottom-1.5 left-2 sm:bottom-2 sm:left-2.5 w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full bg-gradient-to-b from-[#FFF59D] to-[#F59E0B] border border-[#101521]"
-                  />
-                  <span
-                    aria-hidden="true"
-                    className="pointer-events-none absolute bottom-1.5 right-2 sm:bottom-2 sm:right-2.5 w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full bg-gradient-to-b from-[#FFF59D] to-[#F59E0B] border border-[#101521]"
-                  />
-                  <div className="relative z-10">
-                    <BladeFightLogo />
-                  </div>
-                </div>
-              </div>
-
-              {/* Center Viewing Window: Unobstructed Live Preview Arena */}
-              <div className="flex-1 min-h-[20px] sm:min-h-[36px] [@media(min-height:760px)]:min-h-[84px] w-full pointer-events-none" aria-hidden="true" />
-
-              {/* Bottom Control Dock */}
-              <div className="cartoon-panel animate-cartoon-dock w-full max-w-md md:max-w-lg rounded-3xl p-2.5 sm:p-3.5 md:p-4 [@media(max-height:680px)]:p-2.5 space-y-2 sm:space-y-2.5 [@media(max-height:680px)]:space-y-1.5 shrink-0 pointer-events-auto">
-                {/* Visual Icon Selectors Row: Face, Arena, Sword */}
-                {(() => {
-                  const currentMap = ARENA_MAPS.find((m) => m.id === activeMenuMapId) || ARENA_MAPS[0];
-                  const currentSkin = SWORD_SKINS.find((s) => s.id === profile.selectedSkin) || SWORD_SKINS[0];
-                  const arenaPreviewUrl = getCartoonArenaPreviewUrl(currentMap.id);
-                  const swordPreviewUrl = getCartoonSwordPreviewUrl(currentSkin.id);
-                  const facePreviewUrl = getCharacterFacePreviewUrl(
-                    profile.selectedCharacter,
-                    customFacePreview,
-                    Boolean(profile.customFace?.enabled && customFacePreview)
-                  );
-
-                  return (
-                    <div className="w-full grid grid-cols-3 gap-2 md:gap-3">
                       <button
                         type="button"
                         onClick={() => {
                           soundEngine.unlock();
                           soundEngine.play('click');
-                          setActiveModal('face');
+                          setActiveModal('account');
                         }}
-                        title="Customize Face"
-                        aria-label="Choose Face"
-                        className="cartoon-card group hover:bg-[#2F4168] rounded-2xl py-2 md:py-2.5 [@media(max-height:680px)]:py-1.5 px-2 flex flex-col items-center justify-center gap-1 cursor-pointer transition min-w-0"
+                        aria-label={`Player Level ${levelState.level} Profile & Account`}
+                        className="cartoon-btn-sm h-8 px-2 rounded-xl bg-[#23304C] hover:bg-[#2F4168] text-[#FFFDF7] flex items-center gap-1.5 cursor-pointer shrink-0"
                       >
-                        <span className="w-11 h-11 md:w-12 md:h-12 [@media(max-height:680px)]:w-9 [@media(max-height:680px)]:h-9 rounded-2xl overflow-hidden border-[2.5px] border-[#101521] bg-[#141C2E] flex items-center justify-center p-1 shadow-[0_2px_0_#0A0E17] group-hover:scale-105 transition-transform shrink-0">
-                          {facePreviewUrl ? (
-                            <img src={facePreviewUrl} alt="" className="w-full h-full object-contain" />
-                          ) : (
-                            <Smile className="w-6 h-6 [@media(max-height:680px)]:w-5 [@media(max-height:680px)]:h-5 text-[#FFD426]" />
-                          )}
+                        <span className="w-5 h-5 rounded-lg bg-gradient-to-b from-[#FFD426] to-[#F59E0B] border-2 border-[#101521] text-[#2E1900] font-mono-num text-[10px] font-black flex items-center justify-center shrink-0">
+                          {levelState.level}
                         </span>
-                        <span className="font-sans text-xs md:text-[13px] font-semibold text-[#FFFDF7] whitespace-nowrap leading-none">
-                          Face
-                        </span>
+                        <span className="text-[10px] font-black text-[#FFD426] font-mono-num">LV.{levelState.level}</span>
+                        <User className={`w-3.5 h-3.5 shrink-0 ${authUser && !authUser.isAnonymous ? 'text-[#34D399]' : 'text-[#38BDF8]'}`} />
                       </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        soundEngine.unlock();
-                        soundEngine.play('click');
-                        setActiveModal('arenas');
-                      }}
-                      title="Arena"
-                      aria-label="Choose Arena"
-                      className="cartoon-card group hover:bg-[#2F4168] rounded-2xl py-2 md:py-2.5 [@media(max-height:680px)]:py-1.5 px-2 flex flex-col items-center justify-center gap-1 cursor-pointer transition min-w-0"
-                    >
-                      <span
-                        className="relative w-11 h-11 md:w-12 md:h-12 [@media(max-height:680px)]:w-9 [@media(max-height:680px)]:h-9 rounded-2xl overflow-hidden border-[2.5px] border-[#101521] bg-[#141C2E] flex items-center justify-center shadow-[0_2px_0_#0A0E17] group-hover:scale-105 transition-transform shrink-0"
-                        style={{
-                          backgroundColor: currentMap.bgPrimary,
-                          backgroundImage: arenaPreviewUrl ? `url('${arenaPreviewUrl}')` : undefined,
-                          backgroundSize: '48px 48px',
-                        }}
-                      >
-                        <MapIcon className="relative w-4 h-4 text-[#FFFDF7] drop-shadow-[0_2px_0_#101521]" />
-                      </span>
-                      <span className="font-sans text-xs md:text-[13px] font-semibold text-[#FFFDF7] whitespace-nowrap leading-none">
-                        Arena
-                      </span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        soundEngine.unlock();
-                        soundEngine.play('click');
-                        setActiveModal('armory');
-                      }}
-                      title="Sword"
-                      aria-label="Choose Sword"
-                      className="cartoon-card group hover:bg-[#2F4168] rounded-2xl py-2 md:py-2.5 [@media(max-height:680px)]:py-1.5 px-2 flex flex-col items-center justify-center gap-1 cursor-pointer transition min-w-0"
-                    >
-                      <span className="w-11 h-11 md:w-12 md:h-12 [@media(max-height:680px)]:w-9 [@media(max-height:680px)]:h-9 rounded-2xl overflow-hidden border-[2.5px] border-[#101521] bg-[#141C2E] flex items-center justify-center p-1 shadow-[0_2px_0_#0A0E17] group-hover:scale-105 transition-transform shrink-0">
-                        {swordPreviewUrl ? (
-                          <img
-                            src={swordPreviewUrl}
-                            alt=""
-                            className="h-9 [@media(max-height:680px)]:h-7 w-6 object-contain drop-shadow-[0_2px_0_rgba(16,21,33,0.9)]"
-                          />
-                        ) : (
-                          <Swords className="w-5 h-5 text-[#FFD426]" />
-                        )}
-                      </span>
-                      <span className="font-sans text-xs md:text-[13px] font-semibold text-[#FFFDF7] whitespace-nowrap leading-none">
-                        Sword
-                      </span>
-                    </button>
-                  </div>
-                );
-              })()}
-
-              {/* Name Input + Play Button Side-by-Side */}
-              <div className="w-full flex items-center gap-2 md:gap-2.5">
-                <input
-                  type="text"
-                  maxLength={16}
-                  value={nameInput}
-                  onChange={(e) => {
-                    const val = e.target.value.slice(0, 16);
-                    setNameInput(val);
-                    if (val.trim().length > 0) {
-                      const clean = sanitizeUsername(val);
-                      const nextProfile = { ...profileRef.current, username: clean, customName: true };
-                      profileRef.current = nextProfile;
-                      setProfile(nextProfile);
-                      savePlayerProfile(nextProfile);
-                    }
-                  }}
-                  onBlur={() => commitPlayerName(nameInput)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.currentTarget.blur();
-                      handlePlaySolo();
-                    }
-                  }}
-                  placeholder="Your Name"
-                  className="cartoon-well flex-1 min-w-0 h-11 md:h-12 [@media(max-height:680px)]:h-10 px-3 rounded-2xl focus:border-[#FFD426] outline-none text-sm md:text-base font-extrabold text-[#FFFDF7] text-center placeholder:text-slate-400 transition"
-                />
-                <button
-                  type="button"
-                  onClick={handlePlaySolo}
-                  disabled={joiningOnline}
-                  className="cartoon-btn h-11 md:h-12 [@media(max-height:680px)]:h-10 px-6 md:px-7 rounded-2xl bg-gradient-to-b from-[#FF8E2B] via-[#F97316] to-[#EA580C] text-[#FFFDF7] font-display font-bold text-base md:text-lg disabled:opacity-70 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 comic-stroke-sm"
-                >
-                  <Play className="w-4 h-4 fill-current" />
-                  <span>{joiningOnline ? '...' : 'PLAY!'}</span>
-                </button>
-              </div>
-
-              {/* Play with Friends & Join Actions */}
-              <div className="grid grid-cols-2 gap-2 w-full">
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundEngine.unlock();
-                    soundEngine.play('click');
-                    setRoomModalTab('create');
-                    setActiveModal('room');
-                  }}
-                  className="cartoon-btn-sm h-10 md:h-11 [@media(max-height:680px)]:h-9 px-2 rounded-2xl bg-gradient-to-b from-[#34D399] to-[#10B981] text-[#082417] font-display text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shadow-[0_2px_0_#064e3b]"
-                >
-                  <Users className="w-4 h-4 shrink-0" />
-                  <span>Play with Friends</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundEngine.unlock();
-                    soundEngine.play('click');
-                    setRoomModalTab('join');
-                    setActiveModal('room');
-                  }}
-                  className="cartoon-btn-sm h-10 md:h-11 [@media(max-height:680px)]:h-9 px-2 rounded-2xl bg-gradient-to-b from-[#38BDF8] to-[#0284C7] text-[#FFFDF7] font-display text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shadow-[0_2px_0_#0369a1]"
-                >
-                  <UserPlus className="w-4 h-4 shrink-0 text-[#E0F2FE]" />
-                  <span>Join with Code</span>
-                </button>
-              </div>
-
-              {/* Compact Audio Controls Row */}
-              <div className="w-full pt-1.5 [@media(max-height:680px)]:pt-1 border-t-2 border-[#101521]/70 [@media(max-height:480px)]:hidden">
-                <div className="grid grid-cols-3 gap-2.5 md:gap-3.5 text-[11px] md:text-xs font-bold">
-                  <div>
-                    <div className="text-slate-200 flex justify-between mb-0.5">
-                      <span>Master</span>
-                      <span className="font-mono-num text-[#FFD426]">{Math.round((profile.settings.masterVolume ?? 1.0) * 100)}%</span>
                     </div>
-                    <input
-                      type="range"
-                      min="0"
-                      max="1"
-                      step="0.05"
-                      value={profile.settings.masterVolume ?? 1.0}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        const nextProfile = {
-                          ...profile,
-                          settings: { ...profile.settings, masterVolume: val },
-                        };
-                        updateProfile(nextProfile);
-                        soundEngine.applySettings(nextProfile.settings);
-                      }}
-                      className="w-full accent-[#FF8A1E] cursor-pointer h-1.5"
-                    />
-                  </div>
-                  <div>
-                    <div className="text-slate-200 flex justify-between mb-0.5">
-                      <span>Music</span>
-                      <span className="font-mono-num text-[#FFD426]">{Math.round((profile.settings.musicVolume ?? 0.55) * 100)}%</span>
-                    </div>
-                    <input
-                      type="range"
-                      min="0"
-                      max="1"
-                      step="0.05"
-                      value={profile.settings.musicVolume ?? 0.55}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        const nextProfile = {
-                          ...profile,
-                          settings: { ...profile.settings, musicVolume: val },
-                        };
-                        updateProfile(nextProfile);
-                        soundEngine.applySettings(nextProfile.settings);
-                      }}
-                      className="w-full accent-[#FF8A1E] cursor-pointer h-1.5"
-                    />
-                  </div>
-                  <div>
-                    <div className="text-slate-200 flex justify-between mb-0.5">
-                      <span>SFX</span>
-                      <span className="font-mono-num text-[#FFD426]">{Math.round((profile.settings.sfxVolume ?? 0.75) * 100)}%</span>
-                    </div>
-                    <input
-                      type="range"
-                      min="0"
-                      max="1"
-                      step="0.05"
-                      value={profile.settings.sfxVolume ?? 0.75}
-                      onChange={(e) => {
-                        const val = Number(e.target.value);
-                        const nextProfile = {
-                          ...profile,
-                          settings: { ...profile.settings, sfxVolume: val },
-                        };
-                        updateProfile(nextProfile);
-                        soundEngine.applySettings(nextProfile.settings);
-                      }}
-                      className="w-full accent-[#FF8A1E] cursor-pointer h-1.5"
-                    />
-                  </div>
-                </div>
-              </div>
 
-              {inviteToast && (
-                <div className="cartoon-card text-xs font-extrabold text-[#34D399] bg-[#143025] px-3 py-2 rounded-xl text-center space-y-1.5">
-                  <div>{inviteToast}</div>
-                  {expiredInviteMap && (
-                    <div className="flex items-center justify-center gap-2">
+                    <div className="pointer-events-none shrink-0 scale-[0.72] origin-center -my-3">
+                      <BladeFightLogo size="sm" />
+                    </div>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
-                        onClick={() => handleCreateFriendRoom(expiredInviteMap)}
-                        className="cartoon-btn-sm px-3 py-1 rounded-xl bg-gradient-to-b from-[#34D399] to-[#10B981] text-[#052014] text-[11px] font-display font-black cursor-pointer"
+                        onClick={() => {
+                          soundEngine.unlock();
+                          soundEngine.play('click');
+                          setActiveModal('leaderboard');
+                        }}
+                        aria-label="Leaderboard"
+                        className="cartoon-btn-sm w-8 h-8 rounded-xl bg-[#253352] hover:bg-[#31446D] text-[#FFD426] flex items-center justify-center cursor-pointer"
                       >
-                        Create New Room Here
+                        <Trophy className="w-4 h-4" />
                       </button>
                       <button
                         type="button"
                         onClick={() => {
-                          setInviteToast('');
-                          setExpiredInviteMap(null);
+                          soundEngine.unlock();
+                          const nextMute = profile.settings.musicEnabled || profile.settings.sfxEnabled;
+                          updateProfile({
+                            ...profile,
+                            settings: { ...profile.settings, musicEnabled: !nextMute, sfxEnabled: !nextMute },
+                          });
                         }}
-                        className="px-2.5 py-1 rounded-xl bg-[#253352] text-slate-200 text-[11px] font-bold cursor-pointer"
+                        aria-label={isMuted ? 'Unmute Audio' : 'Mute Audio'}
+                        className="cartoon-btn-sm w-8 h-8 rounded-xl bg-[#253352] hover:bg-[#31446D] text-[#FFFDF7] flex items-center justify-center cursor-pointer"
                       >
-                        Dismiss
+                        {isMuted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4 text-[#FF8A1E]" />}
                       </button>
                     </div>
-                  )}
-                </div>
-              )}
+                  </div>
 
-              {adNotice && !activeModal && (
-                <div className="cartoon-card text-xs font-extrabold text-amber-200 !bg-[#4A3012] px-3 py-1.5 rounded-xl text-center">
-                  {adNotice}
-                </div>
-              )}
+                  {/* Open Center Live Arena Preview + Toast */}
+                  <div className="flex-1 min-h-[16px] flex items-center justify-center pointer-events-none">
+                    {inviteToast && (
+                      <div className="pointer-events-auto cartoon-card text-[11px] font-extrabold text-[#34D399] bg-[#143025] px-3 py-1.5 rounded-xl text-center flex items-center gap-2">
+                        <span>{inviteToast}</span>
+                        {expiredInviteMap && (
+                          <button
+                            type="button"
+                            onClick={() => handleCreateFriendRoom(expiredInviteMap)}
+                            className="cartoon-btn-sm px-2.5 py-0.5 rounded-lg bg-[#34D399] text-[#052014] text-[10px] font-black cursor-pointer"
+                          >
+                            New Room
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
 
-              {/* Bottom Bonus Coins Button */}
-              <button
-                type="button"
-                onClick={() => {
-                  soundEngine.unlock();
-                  soundEngine.play('click');
-                  triggerRewardedAd(
-                    '+250 Free Coins',
-                    async () => {
-                      const res = await executeVerifiedRewardClaim({
-                        profile: profileRef.current,
-                        rewardType: 'ad_coins_250',
-                      });
-                      if (applyProgressionOutcome(res, '+250 Coins & +15 XP!')) {
-                        soundEngine.play('coin');
-                      }
-                    },
-                    ''
-                  );
-                }}
-                className="cartoon-btn-sm w-full h-10 md:h-11 [@media(max-height:680px)]:h-9 px-3 rounded-2xl bg-gradient-to-b from-[#FFD426] via-[#FBBF24] to-[#F59E0B] text-[#2E1900] font-display text-xs sm:text-sm md:text-base font-bold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
-              >
-                <WatchAdIcon className="w-5 h-5 shrink-0" />
-                <GoldCoinIcon className="w-5 h-5 shrink-0" />
-                <span>Watch Ad &amp; Earn 250 Coins</span>
-              </button>
-            </div>
-          </main>
-          </div>
+                  {/* Bottom 2-Column Mobile Landscape Arcade Dock (Everything Above the Fold!) */}
+                  <div className="cartoon-panel w-full max-w-3xl mx-auto rounded-2xl p-2 grid grid-cols-[1fr_1.35fr] gap-2 items-stretch shrink-0 pointer-events-auto">
+                    {/* Left Column: Face / Arena / Sword + Compact Bonus Coins */}
+                    <div className="flex flex-col justify-between gap-1.5">
+                      <div className="grid grid-cols-3 gap-1.5 flex-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            soundEngine.unlock();
+                            soundEngine.play('click');
+                            setActiveModal('face');
+                          }}
+                          className="cartoon-card hover:bg-[#2F4168] rounded-xl py-1 px-1 flex flex-col items-center justify-center gap-0.5 cursor-pointer"
+                        >
+                          <span className="w-8 h-8 rounded-xl overflow-hidden border-2 border-[#101521] bg-[#141C2E] flex items-center justify-center p-0.5 shrink-0">
+                            {facePreviewUrl ? (
+                              <img src={facePreviewUrl} alt="" className="w-full h-full object-contain" />
+                            ) : (
+                              <Smile className="w-4 h-4 text-[#FFD426]" />
+                            )}
+                          </span>
+                          <span className="text-[10px] font-bold text-[#FFFDF7] leading-none">Face</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            soundEngine.unlock();
+                            soundEngine.play('click');
+                            setActiveModal('arenas');
+                          }}
+                          className="cartoon-card hover:bg-[#2F4168] rounded-xl py-1 px-1 flex flex-col items-center justify-center gap-0.5 cursor-pointer"
+                        >
+                          <span
+                            className="relative w-8 h-8 rounded-xl overflow-hidden border-2 border-[#101521] bg-[#141C2E] flex items-center justify-center shrink-0"
+                            style={{
+                              backgroundColor: currentMap.bgPrimary,
+                              backgroundImage: arenaPreviewUrl ? `url('${arenaPreviewUrl}')` : undefined,
+                              backgroundSize: '36px 36px',
+                            }}
+                          >
+                            <MapIcon className="relative w-3.5 h-3.5 text-[#FFFDF7] drop-shadow-[0_1px_0_#101521]" />
+                          </span>
+                          <span className="text-[10px] font-bold text-[#FFFDF7] leading-none">Arena</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            soundEngine.unlock();
+                            soundEngine.play('click');
+                            setActiveModal('armory');
+                          }}
+                          className="cartoon-card hover:bg-[#2F4168] rounded-xl py-1 px-1 flex flex-col items-center justify-center gap-0.5 cursor-pointer"
+                        >
+                          <span className="w-8 h-8 rounded-xl overflow-hidden border-2 border-[#101521] bg-[#141C2E] flex items-center justify-center p-0.5 shrink-0">
+                            {swordPreviewUrl ? (
+                              <img src={swordPreviewUrl} alt="" className="h-6 w-4 object-contain" />
+                            ) : (
+                              <Swords className="w-4 h-4 text-[#FFD426]" />
+                            )}
+                          </span>
+                          <span className="text-[10px] font-bold text-[#FFFDF7] leading-none">Sword</span>
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleClaimAdCoins}
+                        className="cartoon-btn-sm w-full h-9 px-2 rounded-xl bg-gradient-to-b from-[#FFD426] via-[#FBBF24] to-[#F59E0B] text-[#2E1900] font-display text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                      >
+                        <WatchAdIcon className="w-4 h-4 shrink-0" />
+                        <GoldCoinIcon className="w-4 h-4 shrink-0" />
+                        <span>+250 Free Coins</span>
+                      </button>
+                    </div>
+
+                    {/* Right Column: Name + Prominent PLAY! Button + Friends / Join Code */}
+                    <div className="flex flex-col justify-between gap-1.5">
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          maxLength={16}
+                          value={nameInput}
+                          onChange={(e) => {
+                            const val = e.target.value.slice(0, 16);
+                            setNameInput(val);
+                            if (val.trim().length > 0) {
+                              const clean = sanitizeUsername(val);
+                              const nextProfile = { ...profileRef.current, username: clean, customName: true };
+                              profileRef.current = nextProfile;
+                              setProfile(nextProfile);
+                              savePlayerProfile(nextProfile);
+                            }
+                          }}
+                          onBlur={() => commitPlayerName(nameInput)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.currentTarget.blur();
+                              handlePlaySolo();
+                            }
+                          }}
+                          placeholder="Your Name"
+                          className="cartoon-well flex-1 min-w-0 h-11 px-2.5 rounded-xl focus:border-[#FFD426] outline-none text-xs font-extrabold text-[#FFFDF7] text-center placeholder:text-slate-400"
+                        />
+                        <button
+                          type="button"
+                          onClick={handlePlaySolo}
+                          disabled={joiningOnline}
+                          className="cartoon-btn h-11 px-5 rounded-xl bg-gradient-to-b from-[#FF8E2B] via-[#F97316] to-[#EA580C] text-[#FFFDF7] font-display font-bold text-base disabled:opacity-70 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 comic-stroke-sm"
+                        >
+                          <Play className="w-4 h-4 fill-current" />
+                          <span>{joiningOnline ? '...' : 'PLAY!'}</span>
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            soundEngine.unlock();
+                            soundEngine.play('click');
+                            setRoomModalTab('create');
+                            setActiveModal('room');
+                          }}
+                          className="cartoon-btn-sm h-9 px-2 rounded-xl bg-gradient-to-b from-[#34D399] to-[#10B981] text-[#082417] font-display text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+                        >
+                          <Users className="w-3.5 h-3.5 shrink-0" />
+                          <span>Friends Room</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            soundEngine.unlock();
+                            soundEngine.play('click');
+                            setRoomModalTab('join');
+                            setActiveModal('room');
+                          }}
+                          className="cartoon-btn-sm h-9 px-2 rounded-xl bg-gradient-to-b from-[#38BDF8] to-[#0284C7] text-[#FFFDF7] font-display text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+                        >
+                          <UserPlus className="w-3.5 h-3.5 shrink-0 text-[#E0F2FE]" />
+                          <span>Join Code</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* PC / TABLET / PORTRAIT MENU SHELL (Original Layout Preserved) */}
+                <div className="flex [@media(max-height:540px)_and_(orientation:landscape)]:hidden relative z-20 isolate w-full h-full overflow-y-auto overflow-x-hidden flex-col justify-between">
+                  {/* Top Left Coins + Level Pill | Top Right Leaderboard, Account & Audio Controls */}
+                  <div className="relative z-20 w-full flex items-center justify-between gap-2 px-3 sm:px-5 md:px-7 pt-2.5 sm:pt-3.5 [@media(max-height:680px)]:pt-2 shrink-0">
+                    <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
+                      <CoinTreasuryBadge
+                        coins={profile.coins}
+                        size="sm"
+                        showPlus
+                        onClick={() => {
+                          soundEngine.unlock();
+                          soundEngine.play('click');
+                          setActiveModal('shop');
+                        }}
+                      />
+
+                      {/* Dynamic Player Level & Account Sync Pill */}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundEngine.unlock();
+                          soundEngine.play('click');
+                          setActiveModal('account');
+                        }}
+                        title="Player Level, Account Sign-In & Coin History"
+                        aria-label={`Player Level ${levelState.level} Profile & Account`}
+                        className="cartoon-btn-sm h-9 px-2.5 sm:px-3 rounded-2xl bg-[#23304C] hover:bg-[#2F4168] text-[#FFFDF7] flex items-center gap-2 cursor-pointer shrink-0"
+                      >
+                        <span className="w-6 h-6 rounded-xl bg-gradient-to-b from-[#FFD426] to-[#F59E0B] border-2 border-[#101521] text-[#2E1900] font-mono-num text-[11px] font-black flex items-center justify-center shrink-0">
+                          {levelState.level}
+                        </span>
+                        <div className="hidden xs:flex sm:flex flex-col items-start min-w-[54px] sm:min-w-[74px]">
+                          <div className="flex items-center justify-between w-full text-[10px] font-extrabold leading-none mb-1">
+                            <span className="text-[#FFD426]">LV.{levelState.level}</span>
+                            <span className="text-slate-300 font-mono-num hidden sm:inline">
+                              {levelState.progressPct}%
+                            </span>
+                          </div>
+                          <div className="w-full h-1.5 rounded-full bg-[#101521] overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-gradient-to-r from-[#34D399] to-[#FFD426] transition-all"
+                              style={{ width: `${Math.max(8, levelState.progressPct)}%` }}
+                            />
+                          </div>
+                        </div>
+                        <User className={`w-4 h-4 shrink-0 ${authUser && !authUser.isAnonymous ? 'text-[#34D399]' : 'text-[#38BDF8]'}`} />
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundEngine.unlock();
+                          soundEngine.play('click');
+                          setActiveModal('leaderboard');
+                        }}
+                        aria-label="Leaderboard"
+                        title="Leaderboard"
+                        className="cartoon-btn-sm w-9 h-9 sm:w-10 sm:h-10 md:w-11 md:h-11 rounded-2xl bg-[#253352] hover:bg-[#31446D] text-[#FFD426] flex items-center justify-center cursor-pointer"
+                      >
+                        <Trophy className="w-4 h-4 sm:w-5 sm:h-5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundEngine.unlock();
+                          const nextMute = profile.settings.musicEnabled || profile.settings.sfxEnabled;
+                          updateProfile({
+                            ...profile,
+                            settings: { ...profile.settings, musicEnabled: !nextMute, sfxEnabled: !nextMute },
+                          });
+                        }}
+                        aria-label={isMuted ? 'Unmute Audio' : 'Mute Audio'}
+                        title={isMuted ? 'Unmute Audio' : 'Mute Audio'}
+                        className="cartoon-btn-sm w-9 h-9 sm:w-10 sm:h-10 md:w-11 md:h-11 rounded-2xl bg-[#253352] hover:bg-[#31446D] text-[#FFFDF7] flex items-center justify-center cursor-pointer"
+                      >
+                        {isMuted ? <VolumeX className="w-4 h-4 sm:w-5 sm:h-5 text-rose-400" /> : <Volume2 className="w-4 h-4 sm:w-5 sm:h-5 text-[#FF8A1E]" />}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Main Menu Overlay: Clean Logo at Top, Unobstructed Live Arena Center, Dock at Bottom */}
+                  <main className="relative z-10 w-full flex-1 max-w-xl md:max-w-2xl mx-auto px-3 sm:px-5 pb-3 sm:pb-5 [@media(max-height:680px)]:pb-2.5 flex flex-col justify-between items-center text-center pointer-events-none">
+                    <div className="w-full flex flex-col items-center pt-1.5 sm:pt-2.5 [@media(max-height:680px)]:pt-1 shrink-0">
+                      <div className="animate-cartoon-title relative inline-flex items-center justify-center rounded-[1.5rem] sm:rounded-[2rem] border-[3px] border-[#101521] bg-gradient-to-b from-[#2F4473] via-[#223257] to-[#16213B] px-5 py-2 sm:px-8 sm:py-3 [@media(max-height:660px)]:px-4 [@media(max-height:660px)]:py-1.5 shadow-[inset_0_3px_0_rgba(255,255,255,0.28),inset_0_-4px_0_rgba(9,13,22,0.55),0_7px_0_#090D16,0_14px_28px_rgba(0,0,0,0.55)] ring-2 ring-inset ring-[#FFD426]/25">
+                        <span aria-hidden="true" className="pointer-events-none absolute inset-x-6 sm:inset-x-8 top-1 h-1.5 rounded-full bg-white/15" />
+                        <span aria-hidden="true" className="pointer-events-none absolute inset-1 rounded-[1.25rem] sm:rounded-[1.75rem] bg-[radial-gradient(ellipse_at_center,rgba(255,142,43,0.18)_0%,transparent_72%)]" />
+                        <span aria-hidden="true" className="pointer-events-none absolute -left-2 sm:-left-2.5 top-1/2 -translate-y-1/2 w-2.5 sm:w-3 h-6 sm:h-8 rounded-lg bg-gradient-to-b from-[#FFD426] via-[#FBBF24] to-[#EA580C] border-[2.5px] border-[#101521] shadow-[0_2px_0_#090D16]" />
+                        <span aria-hidden="true" className="pointer-events-none absolute -right-2 sm:-right-2.5 top-1/2 -translate-y-1/2 w-2.5 sm:w-3 h-6 sm:h-8 rounded-lg bg-gradient-to-b from-[#FFD426] via-[#FBBF24] to-[#EA580C] border-[2.5px] border-[#101521] shadow-[0_2px_0_#090D16]" />
+                        <span aria-hidden="true" className="pointer-events-none absolute top-1.5 left-2 sm:top-2 sm:left-2.5 w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full bg-gradient-to-b from-[#FFF59D] to-[#F59E0B] border border-[#101521]" />
+                        <span aria-hidden="true" className="pointer-events-none absolute top-1.5 right-2 sm:top-2 sm:right-2.5 w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full bg-gradient-to-b from-[#FFF59D] to-[#F59E0B] border border-[#101521]" />
+                        <span aria-hidden="true" className="pointer-events-none absolute bottom-1.5 left-2 sm:bottom-2 sm:left-2.5 w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full bg-gradient-to-b from-[#FFF59D] to-[#F59E0B] border border-[#101521]" />
+                        <span aria-hidden="true" className="pointer-events-none absolute bottom-1.5 right-2 sm:bottom-2 sm:right-2.5 w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full bg-gradient-to-b from-[#FFF59D] to-[#F59E0B] border border-[#101521]" />
+                        <div className="relative z-10">
+                          <BladeFightLogo />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Center Viewing Window: Unobstructed Live Preview Arena */}
+                    <div className="flex-1 min-h-[20px] sm:min-h-[36px] [@media(min-height:760px)]:min-h-[84px] w-full pointer-events-none" aria-hidden="true" />
+
+                    {/* Bottom Control Dock */}
+                    <div className="cartoon-panel animate-cartoon-dock w-full max-w-md md:max-w-lg rounded-3xl p-2.5 sm:p-3.5 md:p-4 [@media(max-height:680px)]:p-2.5 space-y-2 sm:space-y-2.5 [@media(max-height:680px)]:space-y-1.5 shrink-0 pointer-events-auto">
+                      {/* Visual Icon Selectors Row: Face, Arena, Sword */}
+                      <div className="w-full grid grid-cols-3 gap-2 md:gap-3">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            soundEngine.unlock();
+                            soundEngine.play('click');
+                            setActiveModal('face');
+                          }}
+                          title="Customize Face"
+                          aria-label="Choose Face"
+                          className="cartoon-card group hover:bg-[#2F4168] rounded-2xl py-2 md:py-2.5 [@media(max-height:680px)]:py-1.5 px-2 flex flex-col items-center justify-center gap-1 cursor-pointer transition min-w-0"
+                        >
+                          <span className="w-11 h-11 md:w-12 md:h-12 [@media(max-height:680px)]:w-9 [@media(max-height:680px)]:h-9 rounded-2xl overflow-hidden border-[2.5px] border-[#101521] bg-[#141C2E] flex items-center justify-center p-1 shadow-[0_2px_0_#0A0E17] group-hover:scale-105 transition-transform shrink-0">
+                            {facePreviewUrl ? (
+                              <img src={facePreviewUrl} alt="" className="w-full h-full object-contain" />
+                            ) : (
+                              <Smile className="w-6 h-6 [@media(max-height:680px)]:w-5 [@media(max-height:680px)]:h-5 text-[#FFD426]" />
+                            )}
+                          </span>
+                          <span className="font-sans text-xs md:text-[13px] font-semibold text-[#FFFDF7] whitespace-nowrap leading-none">
+                            Face
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            soundEngine.unlock();
+                            soundEngine.play('click');
+                            setActiveModal('arenas');
+                          }}
+                          title="Arena"
+                          aria-label="Choose Arena"
+                          className="cartoon-card group hover:bg-[#2F4168] rounded-2xl py-2 md:py-2.5 [@media(max-height:680px)]:py-1.5 px-2 flex flex-col items-center justify-center gap-1 cursor-pointer transition min-w-0"
+                        >
+                          <span
+                            className="relative w-11 h-11 md:w-12 md:h-12 [@media(max-height:680px)]:w-9 [@media(max-height:680px)]:h-9 rounded-2xl overflow-hidden border-[2.5px] border-[#101521] bg-[#141C2E] flex items-center justify-center shadow-[0_2px_0_#0A0E17] group-hover:scale-105 transition-transform shrink-0"
+                            style={{
+                              backgroundColor: currentMap.bgPrimary,
+                              backgroundImage: arenaPreviewUrl ? `url('${arenaPreviewUrl}')` : undefined,
+                              backgroundSize: '48px 48px',
+                            }}
+                          >
+                            <MapIcon className="relative w-4 h-4 text-[#FFFDF7] drop-shadow-[0_2px_0_#101521]" />
+                          </span>
+                          <span className="font-sans text-xs md:text-[13px] font-semibold text-[#FFFDF7] whitespace-nowrap leading-none">
+                            Arena
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            soundEngine.unlock();
+                            soundEngine.play('click');
+                            setActiveModal('armory');
+                          }}
+                          title="Sword"
+                          aria-label="Choose Sword"
+                          className="cartoon-card group hover:bg-[#2F4168] rounded-2xl py-2 md:py-2.5 [@media(max-height:680px)]:py-1.5 px-2 flex flex-col items-center justify-center gap-1 cursor-pointer transition min-w-0"
+                        >
+                          <span className="w-11 h-11 md:w-12 md:h-12 [@media(max-height:680px)]:w-9 [@media(max-height:680px)]:h-9 rounded-2xl overflow-hidden border-[2.5px] border-[#101521] bg-[#141C2E] flex items-center justify-center p-1 shadow-[0_2px_0_#0A0E17] group-hover:scale-105 transition-transform shrink-0">
+                            {swordPreviewUrl ? (
+                              <img
+                                src={swordPreviewUrl}
+                                alt=""
+                                className="h-9 [@media(max-height:680px)]:h-7 w-6 object-contain drop-shadow-[0_2px_0_rgba(16,21,33,0.9)]"
+                              />
+                            ) : (
+                              <Swords className="w-5 h-5 text-[#FFD426]" />
+                            )}
+                          </span>
+                          <span className="font-sans text-xs md:text-[13px] font-semibold text-[#FFFDF7] whitespace-nowrap leading-none">
+                            Sword
+                          </span>
+                        </button>
+                      </div>
+
+                      {/* Name Input + Play Button Side-by-Side */}
+                      <div className="w-full flex items-center gap-2 md:gap-2.5">
+                        <input
+                          type="text"
+                          maxLength={16}
+                          value={nameInput}
+                          onChange={(e) => {
+                            const val = e.target.value.slice(0, 16);
+                            setNameInput(val);
+                            if (val.trim().length > 0) {
+                              const clean = sanitizeUsername(val);
+                              const nextProfile = { ...profileRef.current, username: clean, customName: true };
+                              profileRef.current = nextProfile;
+                              setProfile(nextProfile);
+                              savePlayerProfile(nextProfile);
+                            }
+                          }}
+                          onBlur={() => commitPlayerName(nameInput)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.currentTarget.blur();
+                              handlePlaySolo();
+                            }
+                          }}
+                          placeholder="Your Name"
+                          className="cartoon-well flex-1 min-w-0 h-11 md:h-12 [@media(max-height:680px)]:h-10 px-3 rounded-2xl focus:border-[#FFD426] outline-none text-sm md:text-base font-extrabold text-[#FFFDF7] text-center placeholder:text-slate-400 transition"
+                        />
+                        <button
+                          type="button"
+                          onClick={handlePlaySolo}
+                          disabled={joiningOnline}
+                          className="cartoon-btn h-11 md:h-12 [@media(max-height:680px)]:h-10 px-6 md:px-7 rounded-2xl bg-gradient-to-b from-[#FF8E2B] via-[#F97316] to-[#EA580C] text-[#FFFDF7] font-display font-bold text-base md:text-lg disabled:opacity-70 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 comic-stroke-sm"
+                        >
+                          <Play className="w-4 h-4 fill-current" />
+                          <span>{joiningOnline ? '...' : 'PLAY!'}</span>
+                        </button>
+                      </div>
+
+                      {/* Play with Friends & Join Actions */}
+                      <div className="grid grid-cols-2 gap-2 w-full">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            soundEngine.unlock();
+                            soundEngine.play('click');
+                            setRoomModalTab('create');
+                            setActiveModal('room');
+                          }}
+                          className="cartoon-btn-sm h-10 md:h-11 [@media(max-height:680px)]:h-9 px-2 rounded-2xl bg-gradient-to-b from-[#34D399] to-[#10B981] text-[#082417] font-display text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shadow-[0_2px_0_#064e3b]"
+                        >
+                          <Users className="w-4 h-4 shrink-0" />
+                          <span>Play with Friends</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            soundEngine.unlock();
+                            soundEngine.play('click');
+                            setRoomModalTab('join');
+                            setActiveModal('room');
+                          }}
+                          className="cartoon-btn-sm h-10 md:h-11 [@media(max-height:680px)]:h-9 px-2 rounded-2xl bg-gradient-to-b from-[#38BDF8] to-[#0284C7] text-[#FFFDF7] font-display text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shadow-[0_2px_0_#0369a1]"
+                        >
+                          <UserPlus className="w-4 h-4 shrink-0 text-[#E0F2FE]" />
+                          <span>Join with Code</span>
+                        </button>
+                      </div>
+
+                      {/* Compact Audio Controls Row */}
+                      <div className="w-full pt-1.5 [@media(max-height:680px)]:pt-1 border-t-2 border-[#101521]/70 [@media(max-height:580px)]:hidden">
+                        <div className="grid grid-cols-3 gap-2.5 md:gap-3.5 text-[11px] md:text-xs font-bold">
+                          <div>
+                            <div className="text-slate-200 flex justify-between mb-0.5">
+                              <span>Master</span>
+                              <span className="font-mono-num text-[#FFD426]">{Math.round((profile.settings.masterVolume ?? 1.0) * 100)}%</span>
+                            </div>
+                            <input
+                              type="range"
+                              min="0"
+                              max="1"
+                              step="0.05"
+                              value={profile.settings.masterVolume ?? 1.0}
+                              onChange={(e) => {
+                                const val = Number(e.target.value);
+                                const nextProfile = {
+                                  ...profile,
+                                  settings: { ...profile.settings, masterVolume: val },
+                                };
+                                updateProfile(nextProfile);
+                                soundEngine.applySettings(nextProfile.settings);
+                              }}
+                              className="w-full accent-[#FF8A1E] cursor-pointer h-1.5"
+                            />
+                          </div>
+                          <div>
+                            <div className="text-slate-200 flex justify-between mb-0.5">
+                              <span>Music</span>
+                              <span className="font-mono-num text-[#FFD426]">{Math.round((profile.settings.musicVolume ?? 0.55) * 100)}%</span>
+                            </div>
+                            <input
+                              type="range"
+                              min="0"
+                              max="1"
+                              step="0.05"
+                              value={profile.settings.musicVolume ?? 0.55}
+                              onChange={(e) => {
+                                const val = Number(e.target.value);
+                                const nextProfile = {
+                                  ...profile,
+                                  settings: { ...profile.settings, musicVolume: val },
+                                };
+                                updateProfile(nextProfile);
+                                soundEngine.applySettings(nextProfile.settings);
+                              }}
+                              className="w-full accent-[#FF8A1E] cursor-pointer h-1.5"
+                            />
+                          </div>
+                          <div>
+                            <div className="text-slate-200 flex justify-between mb-0.5">
+                              <span>SFX</span>
+                              <span className="font-mono-num text-[#FFD426]">{Math.round((profile.settings.sfxVolume ?? 0.75) * 100)}%</span>
+                            </div>
+                            <input
+                              type="range"
+                              min="0"
+                              max="1"
+                              step="0.05"
+                              value={profile.settings.sfxVolume ?? 0.75}
+                              onChange={(e) => {
+                                const val = Number(e.target.value);
+                                const nextProfile = {
+                                  ...profile,
+                                  settings: { ...profile.settings, sfxVolume: val },
+                                };
+                                updateProfile(nextProfile);
+                                soundEngine.applySettings(nextProfile.settings);
+                              }}
+                              className="w-full accent-[#FF8A1E] cursor-pointer h-1.5"
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      {inviteToast && (
+                        <div className="cartoon-card text-xs font-extrabold text-[#34D399] bg-[#143025] px-3 py-2 rounded-xl text-center space-y-1.5">
+                          <div>{inviteToast}</div>
+                          {expiredInviteMap && (
+                            <div className="flex items-center justify-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => handleCreateFriendRoom(expiredInviteMap)}
+                                className="cartoon-btn-sm px-3 py-1 rounded-xl bg-gradient-to-b from-[#34D399] to-[#10B981] text-[#052014] text-[11px] font-display font-black cursor-pointer"
+                              >
+                                Create New Room Here
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setInviteToast('');
+                                  setExpiredInviteMap(null);
+                                }}
+                                className="px-2.5 py-1 rounded-xl bg-[#253352] text-slate-200 text-[11px] font-bold cursor-pointer"
+                              >
+                                Dismiss
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {adNotice && !activeModal && (
+                        <div className="cartoon-card text-xs font-extrabold text-amber-200 !bg-[#4A3012] px-3 py-1.5 rounded-xl text-center">
+                          {adNotice}
+                        </div>
+                      )}
+
+                      {/* Bottom Bonus Coins Button */}
+                      <button
+                        type="button"
+                        onClick={handleClaimAdCoins}
+                        className="cartoon-btn-sm w-full h-10 md:h-11 [@media(max-height:680px)]:h-9 px-3 rounded-2xl bg-gradient-to-b from-[#FFD426] via-[#FBBF24] to-[#F59E0B] text-[#2E1900] font-display text-xs sm:text-sm md:text-base font-bold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+                      >
+                        <WatchAdIcon className="w-5 h-5 shrink-0" />
+                        <GoldCoinIcon className="w-5 h-5 shrink-0" />
+                        <span>Watch Ad &amp; Earn 250 Coins</span>
+                      </button>
+                    </div>
+                  </main>
+                </div>
+
+                {banner && (
+                  <div className="pointer-events-none fixed top-12 sm:top-14 left-1/2 -translate-x-1/2 z-[62] cartoon-panel !bg-[#1E3B35] !border-[#34D399] rounded-2xl px-4 py-1.5 text-xs sm:text-sm font-display font-bold text-[#FFFDF7] comic-stroke-sm animate-cartoon-pop whitespace-nowrap">
+                    {banner}
+                  </div>
+                )}
+              </>
+            );
+          })()}
         </div>
       )}
 
@@ -1525,6 +1848,7 @@ export default function App() {
             onLeaveMatch={handleLeaveMatch}
             onChoosePerk={handleChoosePerk}
             onTriggerDash={handleTriggerDash}
+            gamepadConnected={gamepadConnected}
             onActivateNitro={() => localSimRef.current?.activateNitro?.()}
           />
 
@@ -1560,6 +1884,7 @@ export default function App() {
           onWatchAdForCoins={handleDeathOptionalAd}
           onPlayAgain={isMultiplayer ? handlePlayOnline : handlePlaySolo}
           onLeaveArena={handleLeaveMatch}
+          gamepadConnected={gamepadConnected}
         />
       )}
 

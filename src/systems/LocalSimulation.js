@@ -2867,7 +2867,12 @@ export class LocalSimulation {
         };
         this.onAnyKilled?.(victim.id, deathPayload);
         if (victim.id === this.localId) {
-          this.onKilled?.(deathPayload);
+          if (!deathPayload.canRespawn) {
+            const aliveNow = Array.from(this.players.values()).filter((pl) => pl.alive);
+            this._concludeMatch(aliveNow);
+          } else {
+            this.onKilled?.(deathPayload);
+          }
         }
       }
     }
@@ -2934,7 +2939,12 @@ export class LocalSimulation {
       };
       this.onAnyKilled?.(victim.id, zonePayload);
       if (victim.id === this.localId) {
-        this.onKilled?.(zonePayload);
+        if (!zonePayload.canRespawn) {
+          const aliveNow = Array.from(this.players.values()).filter((pl) => pl.alive);
+          this._concludeMatch(aliveNow);
+        } else {
+          this.onKilled?.(zonePayload);
+        }
       }
     }
   }
@@ -3934,7 +3944,12 @@ export class LocalSimulation {
       };
       this.onAnyKilled?.(p.id, clashPayload);
       if (p.id === this.localId) {
-        this.onKilled?.(clashPayload);
+        if (!clashPayload.canRespawn) {
+          const aliveNow = Array.from(this.players.values()).filter((pl) => pl.alive);
+          this._concludeMatch(aliveNow);
+        } else {
+          this.onKilled?.(clashPayload);
+        }
       }
     }
   }
@@ -3954,6 +3969,23 @@ export class LocalSimulation {
       }
     }
 
+    const standings = Array.from(this.players.values())
+      .map((pl) => ({
+        id: pl.id,
+        name: pl.name || 'Warrior',
+        kills: pl.kills || 0,
+        score: pl.score || 0,
+        coins: pl.coins || 0,
+        alive: Boolean(pl.alive),
+        isBot: Boolean(pl.isBot),
+        characterId: pl.characterId || 'crimson_knight',
+      }))
+      .sort((a, b) => {
+        if (winner && a.id === winner.id) return -1;
+        if (winner && b.id === winner.id) return 1;
+        return Number(b.alive) - Number(a.alive) || b.score - a.score || b.kills - a.kills;
+      });
+
     const lp = this.players.get(this.localId);
     const reason = alivePlayers.length <= 1 ? 'last_survivor' : 'time_limit';
     const baseSummary = {
@@ -3961,6 +3993,7 @@ export class LocalSimulation {
       winnerId: winner?.id || '',
       winnerName: winner?.name || 'Blade Champion',
       winnerCharacterId: winner?.characterId || 'crimson_knight',
+      standings,
       reason,
       survivalTime: Math.floor(this.matchTime),
     };
