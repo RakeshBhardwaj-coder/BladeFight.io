@@ -3014,18 +3014,6 @@ export class LocalSimulation {
       }
 
       if (!p.isBot) {
-        if (!this.isDemo && RETENTION_LOOP_TUNING.PERK_OFFER_LEVELS.includes(p.level)) {
-          const choices = rollPerkChoices(meta.perks || {}, RETENTION_LOOP_TUNING.PERK_CHOICES_COUNT);
-          meta.pendingPerkOffer = {
-            level: p.level,
-            choices,
-            expiresAt: this.matchTime + RETENTION_LOOP_TUNING.PERK_OFFER_DURATION_SEC,
-          };
-          if (p.id === this.localId) {
-            p.invulnTimer = Math.max(p.invulnTimer || 0, RETENTION_LOOP_TUNING.PERK_SOLO_GRACE_SEC);
-            this._plantNextHook(p, meta, 'level');
-          }
-        }
         this.onAnyLevelUp?.(p.id, { level: p.level });
         if (p.id === this.localId) {
           this.onLevelUp?.({ level: p.level });

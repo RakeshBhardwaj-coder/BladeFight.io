@@ -1965,23 +1965,6 @@ export default function App() {
             gamepadConnected={gamepadConnected}
             onActivateNitro={() => localSimRef.current?.activateNitro?.()}
           />
-
-          {/* Lively Cartoon Phase Entry Slam Banner */}
-          {entryPhaseBanner && (
-            <div
-              key={entryPhaseBanner.key}
-              className="pointer-events-none fixed left-1/2 top-[30%] z-40 animate-phase-slam flex flex-col items-center text-center select-none"
-            >
-              <div className="cartoon-panel bg-gradient-to-b from-[#FF8A1E] to-[#EA580C] rounded-3xl px-6 py-2.5 -rotate-2">
-                <div className="font-display text-xs sm:text-sm font-bold tracking-widest uppercase text-[#FEF08A] comic-stroke-sm">
-                  {entryPhaseBanner.title}
-                </div>
-                <div className="font-display text-3xl sm:text-5xl font-bold tracking-tight text-[#FFFDF7] comic-stroke leading-none">
-                  {entryPhaseBanner.sub}
-                </div>
-              </div>
-            </div>
-          )}
         </>
       )}
 

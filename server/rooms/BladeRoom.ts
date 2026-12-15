@@ -1891,20 +1891,6 @@ export class BladeRoom extends Room<{
       }
       this.recalcPlayerScale(p, playerId);
       leveledUp = true;
-
-      if (playerId && !p.isBot && meta && RETENTION_LOOP_TUNING.PERK_OFFER_LEVELS.includes(p.level)) {
-        const choices = rollPerkChoices(meta.perks, RETENTION_LOOP_TUNING.PERK_CHOICES_COUNT);
-        meta.pendingPerkIds = choices.map((c) => c.id);
-        const client = this.clients.find((c) => c.sessionId === playerId);
-        client?.send('perk_state', {
-          perks: { ...meta.perks },
-          pendingOffer: {
-            level: p.level,
-            choices,
-            timeLeft: RETENTION_LOOP_TUNING.PERK_OFFER_DURATION_SEC,
-          },
-        });
-      }
     }
     if (leveledUp && playerId && !p.isBot) {
       const client = this.clients.find((c) => c.sessionId === playerId);
