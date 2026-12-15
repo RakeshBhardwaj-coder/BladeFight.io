@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { Clock, Crown, LogOut, Play, Skull, Trophy } from 'lucide-react';
+import { Clock, Crosshair, Crown, Flame, LogOut, Play, Skull, Trophy, Zap } from 'lucide-react';
 import { GoldCoinIcon, WatchAdIcon } from './CoinUI.jsx';
 import { CHARACTERS } from '../data/gameConfig.js';
 import { getCharacterFacePreviewUrl } from '../systems/CartoonArt.js';
 import { DEFAULT_DEATH_MESSAGE } from '../utils/sanitize.js';
+import { RESPAWN_TUNING } from '../../shared/retentionConfig.ts';
 
 function formatTime(sec) {
   const m = Math.floor((sec || 0) / 60);
@@ -23,7 +24,8 @@ export default function DeathScreen({
   onPlayAgain,
   onLeaveArena,
 }) {
-  const [secondsLeft, setSecondsLeft] = useState(5);
+  const autoRespawnSec = Math.max(1, RESPAWN_TUNING.AUTO_RESPAWN_COUNTDOWN_SEC || 3);
+  const [secondsLeft, setSecondsLeft] = useState(autoRespawnSec);
   const respawnFiredRef = useRef(false);
   const onAutoRespawnRef = useRef(onAutoRespawn);
   onAutoRespawnRef.current = onAutoRespawn;
@@ -33,13 +35,35 @@ export default function DeathScreen({
   const respawnLocked = !isMatchEnd && deathData?.canRespawn === false;
   const shouldAutoRespawn = Boolean(deathData && !isMatchEnd && !respawnLocked);
 
-  // Reset 5-second automatic respawn countdown on each new death
+  const triggerInstantRespawn = () => {
+    if (!shouldAutoRespawn || respawnFiredRef.current) return;
+    respawnFiredRef.current = true;
+    onAutoRespawnRef.current?.();
+  };
+
+  // Reset brisk automatic respawn countdown on each new death
   useEffect(() => {
     respawnFiredRef.current = false;
-    setSecondsLeft(5);
-  }, [deathData]);
+    setSecondsLeft(autoRespawnSec);
+  }, [deathData, autoRespawnSec]);
 
-  // Run 5 -> 0 automatic respawn countdown (pauses only while an optional rewarded ad is open)
+  // Space / Enter keyboard shortcut for instant zero-friction respawn
+  useEffect(() => {
+    if (!shouldAutoRespawn || autoRespawnPaused || !RESPAWN_TUNING.INSTANT_RESPAWN_ENABLED) return undefined;
+    const onKeyDown = (e) => {
+      if (e.code === 'Space' || e.code === 'Enter') {
+        e.preventDefault();
+        if (!respawnFiredRef.current) {
+          respawnFiredRef.current = true;
+          onAutoRespawnRef.current?.();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [shouldAutoRespawn, autoRespawnPaused]);
+
+  // Run brisk automatic respawn countdown (pauses only while an optional rewarded ad is open)
   useEffect(() => {
     if (!shouldAutoRespawn || autoRespawnPaused) return undefined;
     if (secondsLeft <= 0) {
@@ -163,6 +187,30 @@ export default function DeathScreen({
           </div>
         </div>
 
+        {/* Run Highlights (Streak / Clutch) & Next Arena Hook */}
+        {((deathData.bestStreak || 0) >= 2 || (deathData.clutchKills || 0) > 0 || deathData.activeHookLabel) && (
+          <div className="flex flex-wrap items-center justify-center gap-2 mb-4 [@media(max-height:680px)]:mb-2.5">
+            {(deathData.bestStreak || 0) >= 2 && (
+              <div className="cartoon-card rounded-xl px-2.5 py-1 flex items-center gap-1.5 text-[11px] font-extrabold text-amber-200">
+                <Flame className="w-3.5 h-3.5 text-[#FBBF24] shrink-0" />
+                <span className="font-mono-num">Best Streak: {deathData.bestStreak}x</span>
+              </div>
+            )}
+            {(deathData.clutchKills || 0) > 0 && (
+              <div className="cartoon-card rounded-xl px-2.5 py-1 flex items-center gap-1.5 text-[11px] font-extrabold text-pink-200">
+                <Zap className="w-3.5 h-3.5 text-[#F472B6] shrink-0" />
+                <span className="font-mono-num">Clutch Outplays: {deathData.clutchKills}</span>
+              </div>
+            )}
+            {shouldAutoRespawn && deathData.activeHookLabel && (
+              <div className="cartoon-card !bg-[#12263C] !border-[#38BDF8]/70 rounded-xl px-3 py-1 flex items-center gap-1.5 text-[11px] font-extrabold text-sky-200 max-w-full">
+                <Crosshair className="w-3.5 h-3.5 text-[#38BDF8] shrink-0" />
+                <span className="truncate">Live Next: {deathData.activeHookLabel}</span>
+              </div>
+            )}
+          </div>
+        )}
+
         {adNotice && !isMatchEnd && !respawnLocked && (
           <div className="cartoon-card !bg-[#4A3012] mb-4 px-3.5 py-2.5 rounded-2xl text-xs font-bold text-amber-200">
             {adNotice}
@@ -175,7 +223,7 @@ export default function DeathScreen({
           </div>
         )}
 
-        {/* Action / Auto-Respawn Area */}
+        {/* Action / Fast Respawn Area */}
         {isMatchEnd || respawnLocked ? (
           <div className="flex flex-col gap-3">
             {onPlayAgain && (
@@ -196,25 +244,50 @@ export default function DeathScreen({
             </button>
           </div>
         ) : (
-          <div className="flex flex-col gap-3">
-            {/* Automatic 5-Second Respawn Countdown (No Manual Button Required) */}
-            <div className="cartoon-card !bg-gradient-to-b !from-[#1A3B31] !to-[#112620] !border-[#34D399] rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3">
-              <div className="text-left min-w-0">
-                <div className="font-display text-base font-bold text-[#FFFDF7] comic-stroke-sm">
-                  {autoRespawnPaused ? 'Bonus Ad Active' : 'Respawning Automatically'}
+          <div className="flex flex-col gap-2.5">
+            {/* Instant Zero-Friction Respawn Primary Button + Brisk Auto-Respawn Counter */}
+            {RESPAWN_TUNING.INSTANT_RESPAWN_ENABLED && !autoRespawnPaused ? (
+              <button
+                type="button"
+                onClick={triggerInstantRespawn}
+                className="cartoon-btn w-full py-3 px-4 rounded-2xl bg-gradient-to-b from-[#34D399] via-[#10B981] to-[#059669] text-[#052014] flex items-center justify-between gap-3 cursor-pointer"
+              >
+                <div className="flex items-center gap-2.5 text-left min-w-0">
+                  <Play className="w-5 h-5 fill-current shrink-0" />
+                  <div className="min-w-0">
+                    <div className="font-display text-base font-black leading-tight">
+                      Respawn Now
+                    </div>
+                    <div className="text-[11px] font-extrabold text-[#052E16]/85 leading-tight">
+                      Tap or press Space · Auto-drop in {secondsLeft}s
+                    </div>
+                  </div>
                 </div>
-                <div className="text-xs font-bold text-[#A7F3D0]">
-                  {autoRespawnPaused
-                    ? 'You will respawn right after your reward'
-                    : 'Get ready to jump back into battle'}
+                <div className="w-11 h-11 rounded-xl bg-gradient-to-b from-[#FFD426] to-[#F59E0B] border-[2.5px] border-[#101521] shadow-[0_2px_0_#0A0E17] flex items-center justify-center shrink-0">
+                  <span className="font-mono-num text-xl font-black text-[#2E1900]">
+                    {secondsLeft}s
+                  </span>
+                </div>
+              </button>
+            ) : (
+              <div className="cartoon-card !bg-gradient-to-b !from-[#1A3B31] !to-[#112620] !border-[#34D399] rounded-2xl px-4 py-3.5 flex items-center justify-between gap-3">
+                <div className="text-left min-w-0">
+                  <div className="font-display text-base font-bold text-[#FFFDF7] comic-stroke-sm">
+                    {autoRespawnPaused ? 'Bonus Ad Active' : 'Respawning Automatically'}
+                  </div>
+                  <div className="text-xs font-bold text-[#A7F3D0]">
+                    {autoRespawnPaused
+                      ? 'You will respawn right after your reward'
+                      : 'Get ready to jump back into battle'}
+                  </div>
+                </div>
+                <div className="w-13 h-13 rounded-2xl bg-gradient-to-b from-[#FFD426] to-[#F59E0B] border-[3px] border-[#101521] shadow-[0_3px_0_#0A0E17] flex items-center justify-center shrink-0">
+                  <span className="font-mono-num text-2xl font-black text-[#2E1900]">
+                    {secondsLeft}s
+                  </span>
                 </div>
               </div>
-              <div className="w-13 h-13 rounded-2xl bg-gradient-to-b from-[#FFD426] to-[#F59E0B] border-[3px] border-[#101521] shadow-[0_3px_0_#0A0E17] flex items-center justify-center shrink-0">
-                <span className="font-mono-num text-2xl font-black text-[#2E1900]">
-                  {secondsLeft}s
-                </span>
-              </div>
-            </div>
+            )}
 
             {/* Optional Rewarded Ad Offered Every 2 Deaths for Extra Coins */}
             {showOptionalAd && onWatchAdForCoins && (

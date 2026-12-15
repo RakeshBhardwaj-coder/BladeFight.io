@@ -21,6 +21,13 @@ import {
 import { getBotRandomFaceCanvases, getCachedCustomFaceDataUrl } from '../systems/FaceCustomizer.js';
 import { generateGameTextures } from '../systems/TextureGenerator.js';
 import { DEFAULT_DEATH_MESSAGE } from '../utils/sanitize.js';
+import {
+  COMBAT_FEEL_TUNING,
+  MOVEMENT_TUNING,
+  resolveBladeTier,
+  resolveStreakTier,
+  getNextStreakTier,
+} from '../../shared/retentionConfig.ts';
 
 const TWO_PI = Math.PI * 2;
 const HALF_PI = Math.PI * 0.5;
@@ -66,6 +73,9 @@ export class ArenaScene extends Phaser.Scene {
     this._customFaceEnabled = true;
     this.killerTaunts = new Map();
     this._mobileScales = { faceBoost: 1, swordBoost: 1, orbitBoost: 1, orbBoost: 1 };
+    this._wasDashKeyDown = false;
+    this.objectiveCleared = true;
+    this.objectiveLabel = null;
   }
 
   setSpectateTarget(id) {
@@ -125,7 +135,25 @@ export class ArenaScene extends Phaser.Scene {
     this.runeGraphics = runeG;
     this._drawArenaMarkings(mapCfg);
 
-    // Graphics layer for boss telegraphs, nitro ribbon trails, and blast rings
+    // Graphics layer for arena objectives, blade telegraphing, nitro trails, and blast rings
+    this.objectiveGraphics = this.add.graphics();
+    this.objectiveGraphics.setDepth(6);
+    this.objectiveLabel = this.add
+      .text(0, 0, '', {
+        fontFamily: 'Fredoka, Nunito, sans-serif',
+        fontSize: '15px',
+        fontStyle: 'bold',
+        color: '#E0F2FE',
+        stroke: '#0B101B',
+        strokeThickness: 4,
+        align: 'center',
+        resolution: this._getTextResolution(),
+      })
+      .setOrigin(0.5)
+      .setDepth(18)
+      .setVisible(false);
+    this.objectiveCleared = true;
+
     this.nitroTrailGraphics = this.add.graphics();
     this.nitroTrailGraphics.setDepth(35);
     this.nitroTrailGraphics.setBlendMode(Phaser.BlendModes?.ADD ?? 1);
@@ -466,7 +494,100 @@ export class ArenaScene extends Phaser.Scene {
         this.particlePool.burst(fx.x, fx.y, clashCol, 5, 155, reduced);
         if (audible) {
           this.shakeTrauma = Math.min(0.35, this.shakeTrauma + 0.085);
+          if (lp && Math.hypot((fx.x ?? 0) - lp.x, (fx.y ?? 0) - lp.y) <= 190) {
+            this.hitstopTimer = Math.max(this.hitstopTimer, COMBAT_FEEL_TUNING.CLASH_HITSTOP_SEC);
+          }
           soundEngine.play('clash');
+        }
+      } else if (fx.t === 'parry') {
+        const parryCol = fx.isAegis ? 0xfbbf24 : 0x38bdf8;
+        this.transientRings.push({ x: fx.x, y: fx.y, r: 64, color: 0xffffff, life: 0.18, maxLife: 0.18 });
+        this.transientRings.push({ x: fx.x, y: fx.y, r: 96, color: parryCol, life: 0.26, maxLife: 0.26 });
+        this.slashArcs.push({ x: fx.x, y: fx.y, ang: Math.PI * 0.25, len: 56, color: 0xffffff, life: 0.17, maxLife: 0.17 });
+        this.slashArcs.push({ x: fx.x, y: fx.y, ang: Math.PI * 0.75, len: 56, color: parryCol, life: 0.19, maxLife: 0.19 });
+        this.particlePool.burst(fx.x, fx.y, parryCol, 14, 240, reduced);
+        this.particlePool.burst(fx.x, fx.y, 0xfef08a, 8, 190, reduced);
+        if (fx.playerId === localId || audible) {
+          this.dmgPool.spawn(fx.x, fx.y - 22, fx.isAegis ? 'AEGIS COUNTER!' : 'PARRY!', 1);
+          if (!isDemo) {
+            this.hitstopTimer = Math.max(this.hitstopTimer, COMBAT_FEEL_TUNING.PARRY_HITSTOP_SEC);
+            this.shakeTrauma = Math.min(0.45, this.shakeTrauma + 0.18);
+            soundEngine.play('parry');
+          }
+        }
+      } else if (fx.t === 'dash_burst') {
+        const dashCol = 0x38bdf8;
+        this.transientRings.push({ x: fx.x, y: fx.y, r: 46, color: dashCol, life: 0.18, maxLife: 0.18 });
+        this.particlePool.burst(fx.x, fx.y, dashCol, 9, 180, reduced);
+        if (!isDemo && (fx.playerId === localId || audible)) {
+          soundEngine.play('dash');
+        }
+      } else if (fx.t === 'near_miss') {
+        if (!isDemo && (!fx.playerId || fx.playerId === localId)) {
+          this.transientRings.push({ x: fx.x, y: fx.y, r: 58, color: 0x38bdf8, life: 0.22, maxLife: 0.22 });
+          this.particlePool.burst(fx.x, fx.y, 0xfef08a, 8, 165, reduced);
+          this.dmgPool.spawn(fx.x, fx.y - 26, `CLOSE CALL! +${fx.nitro || 18} NITRO`, 1);
+          soundEngine.play('nearMiss');
+        }
+      } else if (fx.t === 'clutch_kill') {
+        this.transientRings.push({ x: fx.x, y: fx.y, r: 120, color: 0xf472b6, life: 0.3, maxLife: 0.3 });
+        this.transientRings.push({ x: fx.x, y: fx.y, r: 170, color: 0xfbbf24, life: 0.38, maxLife: 0.38 });
+        this.particlePool.burst(fx.x, fx.y, 0xf472b6, 16, 260, reduced);
+        if (!isDemo && fx.killerId === localId) {
+          this.hitstopTimer = Math.max(this.hitstopTimer, COMBAT_FEEL_TUNING.CLUTCH_HITSTOP_SEC);
+          this.shakeTrauma = Math.min(0.6, this.shakeTrauma + 0.28);
+          this.dmgPool.spawn(fx.x, fx.y - 34, 'CLUTCH OUTPLAY!', 1);
+          soundEngine.play('clutch');
+          this.bridge?.onBanner?.(`CLUTCH OUTPLAY! +${fx.bonusCoins || 35} Coins`);
+        }
+      } else if (fx.t === 'bounty_marked') {
+        if (!isDemo && lp?.alive && fx.targetName) {
+          this.bridge?.onBanner?.(`BOUNTY ACTIVE: ${fx.targetName} (+${fx.rewardCoins || 75} Coins)`);
+        }
+      } else if (fx.t === 'bounty_claimed') {
+        this.transientRings.push({ x: fx.x, y: fx.y, r: 135, color: 0xfbbf24, life: 0.34, maxLife: 0.34 });
+        this.particlePool.burst(fx.x, fx.y, 0xfbbf24, 18, 250, reduced);
+        if (!isDemo && fx.killerId === localId) {
+          this.dmgPool.spawn(fx.x, fx.y - 30, `BOUNTY +${fx.rewardCoins || 75}c!`, 1);
+          soundEngine.play('bountyClaim');
+          this.bridge?.onBanner?.(`BOUNTY CLAIMED! +${fx.rewardCoins || 75} Coins & +${fx.rewardScore || 150} Score`);
+        }
+      } else if (fx.t === 'zone_spawn') {
+        this.transientRings.push({ x: fx.x, y: fx.y, r: 180, color: 0x38bdf8, life: 0.45, maxLife: 0.45 });
+        if (!isDemo && lp?.alive) {
+          this.bridge?.onBanner?.('FORGE SURGE ACTIVE — Capture for +2 Blades & Coins!');
+        }
+      } else if (fx.t === 'zone_captured') {
+        this.transientRings.push({ x: fx.x, y: fx.y, r: 165, color: 0x34d399, life: 0.38, maxLife: 0.38 });
+        this.transientRings.push({ x: fx.x, y: fx.y, r: 225, color: 0xfbbf24, life: 0.46, maxLife: 0.46 });
+        this.particlePool.burst(fx.x, fx.y, 0x34d399, 20, 260, reduced);
+        this.particlePool.burst(fx.x, fx.y, 0xfbbf24, 14, 220, reduced);
+        if (!isDemo && (fx.playerId === localId || audible)) {
+          if (fx.playerId === localId) {
+            this.dmgPool.spawn(fx.x, fx.y - 26, 'FORGE CAPTURED!', 1);
+            this.bridge?.onBanner?.(`FORGE CAPTURED! +${fx.swords || 2} Blades & +${fx.coins || 60} Coins`);
+          }
+          soundEngine.play('zoneCapture');
+        }
+      } else if (fx.t === 'perk_picked') {
+        if (!isDemo && (!fx.playerId || fx.playerId === localId)) {
+          const px = lp?.x ?? fx.x ?? 0;
+          const py = lp?.y ?? fx.y ?? 0;
+          this.transientRings.push({ x: px, y: py, r: 95, color: 0x34d399, life: 0.28, maxLife: 0.28 });
+          this.particlePool.burst(px, py, 0x34d399, 12, 190, reduced);
+          this.dmgPool.spawn(px, py - 24, fx.name || 'PERK ACTIVE!', 1);
+          soundEngine.play('perkPick');
+        }
+      } else if (fx.t === 'tier_up') {
+        const tierCol = typeof fx.color === 'string' ? parseInt(fx.color.replace('#', ''), 16) || 0xfbbf24 : 0xfbbf24;
+        const px = fx.x ?? lp?.x ?? 0;
+        const py = fx.y ?? lp?.y ?? 0;
+        this.transientRings.push({ x: px, y: py, r: 125, color: tierCol, life: 0.34, maxLife: 0.34 });
+        this.particlePool.burst(px, py, tierCol, 16, 220, reduced);
+        if (!isDemo && (!fx.playerId || fx.playerId === localId)) {
+          this.dmgPool.spawn(px, py - 28, `TIER ${fx.tier} · ${fx.name}!`, 1);
+          soundEngine.play('tierUp');
+          this.bridge?.onBanner?.(`BLADE TIER ${fx.tier}: ${fx.name} UNLOCKED!`);
         }
       } else if (fx.t === 'scatter_swords' && Array.isArray(fx.pts)) {
         const ox = fx.ox ?? 0;
@@ -546,7 +667,10 @@ export class ArenaScene extends Phaser.Scene {
             : `+${fx.rewardScore || 40}`;
           this.dmgPool.spawn(fx.x, fx.y - 18, popLabel, 1);
           if (!isDemo) {
-            this.hitstopTimer = Math.max(this.hitstopTimer, fx.isKing || fx.isBoss ? 0.062 : 0.045);
+            this.hitstopTimer = Math.max(
+              this.hitstopTimer,
+              fx.isKing || fx.isBoss ? COMBAT_FEEL_TUNING.BOSS_KING_HITSTOP_SEC : COMBAT_FEEL_TUNING.KILL_HITSTOP_SEC
+            );
             this.shakeTrauma = Math.min(0.54, this.shakeTrauma + (fx.isKing || fx.combo >= 3 ? 0.32 : 0.24));
             this.killZoomPunch = fx.isKing || fx.isBoss || fx.combo >= 3 ? 1.095 : 1.062;
             const sfx = fx.isKing
@@ -622,15 +746,17 @@ export class ArenaScene extends Phaser.Scene {
     const normDy = inLen > 0.02 ? dy / Math.max(1, inLen) : 0;
 
     const dashPressed = !isDemo && (this._pressedKeys.has('KeyE') || this._pressedKeys.has('KeyF'));
+    const dashEdge = dashPressed && !this._wasDashKeyDown;
+    this._wasDashKeyDown = dashPressed;
     const attackPressed = !isDemo && this._pressedKeys.has('KeyJ');
     const blockPressed = !isDemo && (this._pressedKeys.has('KeyQ') || this._pressedKeys.has('KeyK'));
     const aimAngle = inLen > 0.02 ? Math.atan2(normDy, normDx) : 0;
 
     if (localSim) {
-      if (!isDemo) localSim.setInput(dx, dy, boostPressed);
+      if (!isDemo) localSim.setInput(dx, dy, boostPressed, dashEdge);
       localSim.step(dt);
     } else if (multiplayerClient.room) {
-      multiplayerClient.tickFrame(_time, normDx, normDy, boostPressed, dashPressed, attackPressed, blockPressed, aimAngle);
+      multiplayerClient.tickFrame(_time, normDx, normDy, boostPressed, dashEdge, attackPressed, blockPressed, aimAngle);
     }
 
     const state = localSim || multiplayerClient.room?.state;
@@ -666,6 +792,7 @@ export class ArenaScene extends Phaser.Scene {
     this._syncOrbs(state, _time, dt, stamp, vLeft, vRight, vTop, vBottom);
     this._syncProjectiles(state, stamp, vLeft, vRight, vTop, vBottom);
     this._updateScatterAnims(dt);
+    this._renderArenaObjectives(state, localId, _time);
     this._renderNitroTrails(dt);
     this._renderTransientFx(state, dt);
     this._renderSafeZone(state, localId);
@@ -752,7 +879,56 @@ export class ArenaScene extends Phaser.Scene {
     // Throttled HUD state emission
     const lpHud = state.players?.get(localId);
     const outZoneActive = Boolean(lpHud?.alive && (lpHud?.outsideZoneTimer || 0) > 0.01);
-    const hudKey = lpHud ? `${lpHud.swordCount}|${lpHud.level}|${lpHud.accountLevel || 1}|${lpHud.alive}|${outZoneActive}` : '';
+    const retentionMeta = isLocalSim
+      ? localSim.getLocalRetentionMeta()
+      : (() => {
+          const obj = multiplayerClient.objectiveState || {};
+          const pSt = multiplayerClient.perkState || {};
+          const streakKills = multiplayerClient.streakKills || 0;
+          const streakTier = resolveStreakTier(streakKills);
+          const nextStreakTier = getNextStreakTier(streakKills);
+          const bladeTier = resolveBladeTier(lpHud?.swordCount || 2);
+          let activeHook = null;
+          if (pSt.pendingOffer) {
+            activeHook = { kind: 'perk', label: 'PERK READY — Pick a Tactical Edge', accent: '#34D399' };
+          } else if (obj.forgeZone) {
+            activeHook = { kind: 'zone', label: 'FORGE SURGE — Capture for +2 Blades & +60c', accent: '#38BDF8' };
+          } else if (obj.bounty && obj.bounty.targetId !== localId) {
+            activeHook = {
+              kind: 'bounty',
+              label: `BOUNTY: ${obj.bounty.targetName} (+${obj.bounty.rewardCoins || 75}c)`,
+              accent: '#FBBF24',
+            };
+          } else if (nextStreakTier && streakKills > 0) {
+            const rem = Math.max(1, nextStreakTier.minKills - streakKills);
+            activeHook = {
+              kind: 'streak',
+              label: `${rem} KILL${rem > 1 ? 'S' : ''} TO ${nextStreakTier.label} (${nextStreakTier.rewardMult}x)`,
+              accent: nextStreakTier.color,
+            };
+          }
+          return {
+            bladeTier,
+            streakKills,
+            streakTier,
+            nextStreakTier,
+            bestStreak: streakKills,
+            perks: pSt.perks || {},
+            pendingPerkOffer: pSt.pendingOffer || null,
+            dashCooldown: Math.max(0, Number((lpHud?.dashCooldown || 0).toFixed(2))),
+            dashMaxCooldown: MOVEMENT_TUNING.DASH_COOLDOWN_SEC,
+            isDashing: (lpHud?.dashTimer || 0) > 0,
+            furyTimer: 0,
+            forgeZone: obj.forgeZone || null,
+            bounty: obj.bounty || null,
+            activeHook,
+          };
+        })();
+    const perkKey = retentionMeta?.pendingPerkOffer ? `P${retentionMeta.pendingPerkOffer.level}` : 'P0';
+    const zoneKey = retentionMeta?.forgeZone ? `Z${Math.round(retentionMeta.forgeZone.progress * 10)}` : 'Z0';
+    const hudKey = lpHud
+      ? `${lpHud.swordCount}|${lpHud.level}|${lpHud.accountLevel || 1}|${lpHud.alive}|${outZoneActive}|${perkKey}|${zoneKey}`
+      : '';
     const emitInterval = isDemo ? 240 : outZoneActive ? 85 : 115;
     if (lpHud && (_time - this.lastHudEmit > emitInterval || hudKey !== this._lastHudKey)) {
       this.lastHudEmit = _time;
@@ -836,6 +1012,20 @@ export class ArenaScene extends Phaser.Scene {
           evolutionsCsv: lp.evolutionsCsv,
           nitro: Math.round(lp.nitro ?? 100),
           boosting: Boolean(lp.boosting),
+          bladeTier: retentionMeta?.bladeTier || resolveBladeTier(lp.swordCount || 2),
+          streakKills: retentionMeta?.streakKills || 0,
+          streakTier: retentionMeta?.streakTier || null,
+          nextStreakTier: retentionMeta?.nextStreakTier || null,
+          bestStreak: retentionMeta?.bestStreak || 0,
+          perks: retentionMeta?.perks || {},
+          pendingPerkOffer: retentionMeta?.pendingPerkOffer || null,
+          dashCooldown: retentionMeta?.dashCooldown || 0,
+          dashMaxCooldown: retentionMeta?.dashMaxCooldown || MOVEMENT_TUNING.DASH_COOLDOWN_SEC,
+          isDashing: Boolean(retentionMeta?.isDashing),
+          furyTimer: retentionMeta?.furyTimer || 0,
+          forgeZone: retentionMeta?.forgeZone || null,
+          bounty: retentionMeta?.bounty || null,
+          activeHook: retentionMeta?.activeHook || null,
           roomCode: state.roomCode || '',
           isPrivate: Boolean(state.isPrivate),
           isMultiplayer: !isLocalSim,
@@ -851,6 +1041,21 @@ export class ArenaScene extends Phaser.Scene {
               alive: Boolean(lp.alive),
             },
             dots: minimapDots,
+            forgeZone: retentionMeta?.forgeZone
+              ? {
+                  x: Math.round(retentionMeta.forgeZone.x || 0),
+                  y: Math.round(retentionMeta.forgeZone.y || 0),
+                  radius: Math.round(retentionMeta.forgeZone.radius || 210),
+                  contested: Boolean(retentionMeta.forgeZone.contested),
+                }
+              : null,
+            bounty:
+              retentionMeta?.bounty && retentionMeta.bounty.targetId !== localId
+                ? {
+                    x: Math.round(retentionMeta.bounty.x || 0),
+                    y: Math.round(retentionMeta.bounty.y || 0),
+                  }
+                : null,
           },
           matchTime: Math.floor(state.matchTime || 0),
           remainingTime: Math.max(0, Math.ceil(MATCH_DURATION_SECONDS - (state.matchTime || 0))),
@@ -1848,6 +2053,144 @@ export class ArenaScene extends Phaser.Scene {
     }
   }
 
+  _renderArenaObjectives(state, localId, timeMs) {
+    if (!this.objectiveGraphics) return;
+    const localSim = this.bridge?.getLocalSim?.();
+    const isDemo = Boolean(this.bridge?.isDemo?.());
+    const forgeZone = localSim ? localSim.forgeZone : multiplayerClient.objectiveState?.forgeZone || null;
+    const bounty = localSim ? localSim.bounty : multiplayerClient.objectiveState?.bounty || null;
+    const lp = state?.players?.get(localId);
+    const localView = this.playerViews.get(localId);
+    const { orbitBoost } = this._mobileScales;
+
+    const shouldDrawZone = Boolean(forgeZone && !isDemo);
+    const shouldDrawBounty = Boolean(bounty && !isDemo);
+    const shouldCheckTelegraph = Boolean(lp?.alive && localView?.container?.visible && !isDemo);
+
+    if (!shouldDrawZone && !shouldDrawBounty && !shouldCheckTelegraph) {
+      if (!this.objectiveCleared) {
+        this.objectiveGraphics.clear();
+        this.objectiveLabel?.setVisible(false);
+        this.objectiveCleared = true;
+      }
+      return;
+    }
+
+    this.objectiveCleared = false;
+    this.objectiveGraphics.clear();
+    const g = this.objectiveGraphics;
+    const pulse = 0.5 + 0.5 * Math.sin(timeMs * 0.006);
+
+    // 1. Contested Forge Surge Zone
+    if (shouldDrawZone) {
+      const zx = forgeZone.x;
+      const zy = forgeZone.y;
+      const zr = forgeZone.radius || 210;
+      const isLocalHolding = forgeZone.capturerId === localId;
+      const contested = Boolean(forgeZone.contested);
+      const baseCol = contested ? 0xf43f5e : isLocalHolding ? 0x34d399 : 0x38bdf8;
+      const progress = Math.max(0, Math.min(1, forgeZone.progress || 0));
+
+      g.fillStyle(baseCol, 0.08 + pulse * 0.04);
+      g.fillCircle(zx, zy, zr);
+
+      g.lineStyle(5, 0x0b101b, 0.65);
+      g.strokeCircle(zx, zy, zr);
+      g.lineStyle(3, baseCol, 0.72 + pulse * 0.24);
+      g.strokeCircle(zx, zy, zr);
+      g.lineStyle(1.8, 0xfef08a, 0.35 + pulse * 0.25);
+      g.strokeCircle(zx, zy, zr * (0.86 + pulse * 0.04));
+
+      if (progress > 0.01) {
+        g.lineStyle(7, baseCol, 0.96);
+        g.beginPath();
+        g.arc(zx, zy, zr - 10, -HALF_PI, -HALF_PI + TWO_PI * progress, false);
+        g.strokePath();
+      }
+
+      if (this.objectiveLabel) {
+        const pct = Math.round(progress * 100);
+        const text = contested
+          ? 'FORGE SURGE · CONTESTED!'
+          : progress > 0.01
+          ? `FORGE SURGE · ${pct}%`
+          : 'FORGE SURGE · +2 BLADES';
+        this.objectiveLabel.setVisible(true);
+        this.objectiveLabel.setPosition(zx, zy - zr - 20);
+        this.objectiveLabel.setText(text);
+        this.objectiveLabel.setColor(contested ? '#FDA4AF' : isLocalHolding ? '#6EE7B7' : '#BAE6FD');
+        this.objectiveLabel.setScale(Math.max(0.95, Math.min(1.5, this._zoomTextScale || 1)));
+      }
+    } else if (this.objectiveLabel?.visible) {
+      this.objectiveLabel.setVisible(false);
+    }
+
+    // 2. Active Bounty Target Reticle
+    if (shouldDrawBounty && bounty.targetId !== localId) {
+      const targetView = this.playerViews.get(bounty.targetId) || this.enemyViews.get(bounty.targetId);
+      const bx = targetView?.container?.visible ? targetView.container.x : bounty.x;
+      const by = targetView?.container?.visible ? targetView.container.y : bounty.y;
+      if (typeof bx === 'number' && typeof by === 'number') {
+        const rot = timeMs * 0.0022;
+        const br = 54 + Math.sin(timeMs * 0.008) * 5;
+        g.lineStyle(3, 0xfbbf24, 0.9);
+        for (let k = 0; k < 4; k++) {
+          const a0 = rot + k * HALF_PI - 0.28;
+          const a1 = rot + k * HALF_PI + 0.28;
+          g.beginPath();
+          g.arc(bx, by, br, a0, a1, false);
+          g.strokePath();
+        }
+      }
+    }
+
+    // 3. Crisp Blade Hitbox & Danger Telegraphing during active duels
+    if (shouldCheckTelegraph) {
+      const lx = localView.container.x;
+      const ly = localView.container.y;
+      const localReach = ((lp.swordRange || 46) + 28) * orbitBoost;
+      const localSwords = lp.swordCount || 1;
+      let rivalInDuelRange = false;
+
+      const checkThreatRing = (rx, ry, rRange, rSwords, isBoss) => {
+        const enemyReach = ((rRange || 46) + 28) * orbitBoost;
+        const d = Math.hypot(rx - lx, ry - ly);
+        const duelWindow = (localReach + enemyReach) * COMBAT_FEEL_TUNING.TELEGRAPH_DUEL_RANGE_MULT;
+        if (d <= duelWindow) {
+          rivalInDuelRange = true;
+          if (isBoss || rSwords >= localSwords + COMBAT_FEEL_TUNING.DANGER_TELEGRAPH_BLADE_DIFF) {
+            g.lineStyle(2.2, 0xf43f5e, 0.34 + pulse * 0.2);
+            g.strokeCircle(rx, ry, enemyReach);
+          }
+        }
+      };
+
+      state.players?.forEach((p, pid) => {
+        if (pid === localId || !p.alive) return;
+        const pv = this.playerViews.get(pid);
+        if (!pv?.container?.visible) return;
+        checkThreatRing(pv.container.x, pv.container.y, p.swordRange, p.swordCount || 1, false);
+      });
+
+      state.enemies?.forEach((e, eid) => {
+        if ((e.swordCount ?? e.hp ?? 0) <= 0) return;
+        const ev = this.enemyViews.get(eid);
+        if (!ev?.container?.visible) return;
+        checkThreatRing(ev.container.x, ev.container.y, e.swordRange, e.swordCount || 1, Boolean(e.isBoss));
+      });
+
+      const isDashingNow = (lp.dashTimer || 0) > 0 || (localSim?.localMeta?.parryWindowTimer || 0) > 0;
+      if (rivalInDuelRange || isDashingNow) {
+        const tier = resolveBladeTier(localSwords);
+        const tierHex = isDashingNow
+          ? 0x38bdf8
+          : parseInt(String(tier.accentColor || '#38BDF8').replace('#', ''), 16) || 0x38bdf8;
+        g.lineStyle(isDashingNow ? 3.2 : 2, tierHex, isDashingNow ? 0.72 : 0.3 + pulse * 0.14);
+        g.strokeCircle(lx, ly, localReach);
+      }
+    }
+  }
+
   _renderNitroTrails(dt) {
     let anyActive = false;
     for (const view of this.playerViews.values()) {
@@ -2194,8 +2537,47 @@ export class ArenaScene extends Phaser.Scene {
     threats.sort((a, b) => a.dist - b.dist);
     targets.sort((a, b) => a.dist - b.dist);
 
-    // Prioritize all real friends first (green), then bot/enemy threats (red/yellow) and targets (blue)
-    const pointers = [...friends, ...threats.slice(0, 4)];
+    // Objective hooks (Forge Surge Zone + Active Bounty) so next objective is always readable
+    const localSim = this.bridge?.getLocalSim?.();
+    const forgeZone = localSim ? localSim.forgeZone : multiplayerClient.objectiveState?.forgeZone || null;
+    const bounty = localSim ? localSim.bounty : multiplayerClient.objectiveState?.bounty || null;
+    const objectivePointers = [];
+    if (forgeZone) {
+      const zdx = forgeZone.x - originX;
+      const zdy = forgeZone.y - originY;
+      const zdist = Math.hypot(zdx, zdy);
+      if (zdist > (forgeZone.radius || 210) + 70) {
+        objectivePointers.push({
+          dx: zdx,
+          dy: zdy,
+          dist: zdist,
+          label: 'FORGE',
+          isObjective: true,
+        });
+      }
+    }
+    if (bounty && bounty.targetId !== localId) {
+      const bv = this.playerViews.get(bounty.targetId) || this.enemyViews.get(bounty.targetId);
+      const bx = bv?.container?.visible ? bv.container.x : bounty.x;
+      const by = bv?.container?.visible ? bv.container.y : bounty.y;
+      if (typeof bx === 'number' && typeof by === 'number') {
+        const bdx = bx - originX;
+        const bdy = by - originY;
+        const bdist = Math.hypot(bdx, bdy);
+        if (bdist >= minRange + 60) {
+          objectivePointers.push({
+            dx: bdx,
+            dy: bdy,
+            dist: bdist,
+            label: 'BOUNTY',
+            isBounty: true,
+          });
+        }
+      }
+    }
+
+    // Prioritize objective hooks & real friends first, then bot/enemy threats (red/yellow) and targets (blue)
+    const pointers = [...objectivePointers, ...friends, ...threats.slice(0, 4)];
     const searchSlots = Math.min(2, Math.max(1, 5 - Math.min(4, threats.length)));
     for (let i = 0; i < searchSlots && i < targets.length; i++) {
       pointers.push(targets[i]);
@@ -2247,7 +2629,7 @@ export class ArenaScene extends Phaser.Scene {
       const ax = originX + Math.cos(ang) * r;
       const ay = originY + Math.sin(ang) * r;
 
-      const sz = th.isFriend ? 1.06 : th.isSearch ? 0.82 : 1;
+      const sz = th.isObjective || th.isBounty ? 1.12 : th.isFriend ? 1.06 : th.isSearch ? 0.82 : 1;
       const tipX = ax + Math.cos(ang) * 14 * arrowScale * sz;
       const tipY = ay + Math.sin(ang) * 14 * arrowScale * sz;
       const leftX = ax + Math.cos(ang + 2.42) * 12 * arrowScale * sz;
@@ -2255,8 +2637,18 @@ export class ArenaScene extends Phaser.Scene {
       const rightX = ax + Math.cos(ang - 2.42) * 12 * arrowScale * sz;
       const rightY = ay + Math.sin(ang - 2.42) * 12 * arrowScale * sz;
 
-      const fillCol = th.isFriend ? 0x22c55e : th.isKing ? 0xfbbf24 : th.isSearch ? 0x38bdf8 : 0xf43f5e;
-      this.threatGraphics.fillStyle(fillCol, th.isFriend ? 0.96 : th.isSearch ? 0.78 : pulse);
+      const fillCol = th.isObjective
+        ? 0x38bdf8
+        : th.isBounty
+        ? 0xfbbf24
+        : th.isFriend
+        ? 0x22c55e
+        : th.isKing
+        ? 0xfbbf24
+        : th.isSearch
+        ? 0x38bdf8
+        : 0xf43f5e;
+      this.threatGraphics.fillStyle(fillCol, th.isObjective || th.isBounty || th.isFriend ? 0.96 : th.isSearch ? 0.78 : pulse);
       this.threatGraphics.lineStyle(2 * arrowScale * sz, 0x090d16, 0.95);
       this.threatGraphics.fillTriangle(tipX, tipY, leftX, leftY, rightX, rightY);
       this.threatGraphics.strokeTriangle(tipX, tipY, leftX, leftY, rightX, rightY);
@@ -2269,8 +2661,26 @@ export class ArenaScene extends Phaser.Scene {
         originX + Math.cos(ang) * (r - labelPull * arrowScale * sz),
         originY + Math.sin(ang) * (r - labelPull * arrowScale * sz)
       );
-      lbl.setText(th.isFriend && th.name ? `${th.name}\nLv.${th.lvl}` : `Lv.${th.lvl}`);
-      lbl.setColor(th.isFriend ? '#4ADE80' : th.isKing ? '#FDE047' : th.isSearch ? '#7DD3FC' : '#FDA4AF');
+      lbl.setText(
+        th.isObjective || th.isBounty
+          ? th.label
+          : th.isFriend && th.name
+          ? `${th.name}\nLv.${th.lvl}`
+          : `Lv.${th.lvl}`
+      );
+      lbl.setColor(
+        th.isObjective
+          ? '#7DD3FC'
+          : th.isBounty
+          ? '#FDE047'
+          : th.isFriend
+          ? '#4ADE80'
+          : th.isKing
+          ? '#FDE047'
+          : th.isSearch
+          ? '#7DD3FC'
+          : '#FDA4AF'
+      );
     }
   }
 

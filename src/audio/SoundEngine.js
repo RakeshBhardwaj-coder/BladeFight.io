@@ -421,6 +421,16 @@ class SoundEngine {
       kill_triple: 70,
       kill_mega: 70,
       kill_king: 90,
+      parry: 65,
+      dash: 110,
+      nearMiss: 240,
+      clutch: 140,
+      bountyClaim: 140,
+      zoneCapture: 180,
+      perkPick: 90,
+      tierUp: 160,
+      shieldPickup: 80,
+      speedPotion: 80,
     };
     if (!this._canPlay(name, cooldowns[name] ?? 60)) return;
     const now = this.ctx.currentTime;
@@ -447,6 +457,53 @@ class SoundEngine {
       case 'clash':
         this._tone(1320, 'square', now, 0.05, 0.16, dest);
         this._tone(1860, 'triangle', now + 0.02, 0.07, 0.15, dest);
+        break;
+      case 'parry':
+        this._tone(1568, 'triangle', now, 0.06, 0.24, dest);
+        this._sweep(1180, 2349, 'sine', now + 0.015, 0.14, 0.22, dest);
+        this._tone(2637, 'triangle', now + 0.04, 0.12, 0.18, dest);
+        break;
+      case 'dash':
+        this._sweep(340, 960, 'triangle', now, 0.11, 0.2, dest);
+        this._sweep(880, 360, 'sine', now + 0.03, 0.1, 0.12, dest);
+        break;
+      case 'nearMiss':
+        this._sweep(520, 1240, 'sine', now, 0.11, 0.18, dest);
+        this._tone(1318.5, 'triangle', now + 0.055, 0.09, 0.14, dest);
+        break;
+      case 'clutch':
+        this._sweep(180, 62, 'sawtooth', now, 0.16, 0.28, dest);
+        [659.25, 880, 1318.51, 1760].forEach((f, i) => {
+          this._tone(f, 'triangle', now + i * 0.045, 0.18, 0.22, dest);
+        });
+        break;
+      case 'bountyClaim':
+        this._sweep(190, 56, 'sawtooth', now, 0.16, 0.28, dest);
+        [783.99, 987.77, 1174.66, 1567.98].forEach((f, i) => {
+          this._tone(f, 'triangle', now + i * 0.05, 0.2, 0.24, dest);
+        });
+        break;
+      case 'zoneCapture':
+        [523.25, 659.25, 783.99, 1046.5, 1318.51].forEach((f, i) => {
+          this._tone(f, 'sine', now + i * 0.05, 0.22, 0.22, dest);
+        });
+        break;
+      case 'perkPick':
+        this._tone(783.99, 'triangle', now, 0.08, 0.22, dest);
+        this._tone(1174.66, 'sine', now + 0.055, 0.14, 0.22, dest);
+        break;
+      case 'tierUp':
+        this._sweep(440, 880, 'triangle', now, 0.14, 0.2, dest);
+        [880, 1108.73, 1318.51].forEach((f, i) => {
+          this._tone(f, 'triangle', now + 0.05 + i * 0.05, 0.16, 0.2, dest);
+        });
+        break;
+      case 'shieldPickup':
+        this._tone(587.33, 'sine', now, 0.08, 0.2, dest);
+        this._tone(880, 'triangle', now + 0.05, 0.14, 0.2, dest);
+        break;
+      case 'speedPotion':
+        this._sweep(380, 1120, 'triangle', now, 0.16, 0.2, dest);
         break;
       case 'crit':
         this._sweep(980, 1560, 'sawtooth', now, 0.11, 0.24, dest);

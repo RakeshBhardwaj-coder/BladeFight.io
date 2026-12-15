@@ -31,6 +31,16 @@ import {
   type PlayerInputType,
   type PlayerStateType,
 } from '../../shared/bladeSchema.ts';
+import {
+  COMBAT_FEEL_TUNING,
+  OBJECTIVE_TUNING,
+  RESPAWN_TUNING,
+  RETENTION_LOOP_TUNING,
+  RUN_PERKS,
+  resolveBladeTier,
+  resolveStreakTier,
+  rollPerkChoices,
+} from '../../shared/retentionConfig.ts';
 
 export interface BladeRoomMetadata {
   roomCode: string;
@@ -43,11 +53,37 @@ export interface BladeRoomMetadata {
   maxPlayers: number;
 }
 
+interface ForgeZoneRuntime {
+  id: string;
+  x: number;
+  y: number;
+  radius: number;
+  timeLeft: number;
+  maxTime: number;
+  progress: number;
+  capturerId: string;
+  capturerName: string;
+  contested: boolean;
+}
+
+interface BountyRuntime {
+  targetId: string;
+  targetKind: 'player' | 'enemy';
+  targetName: string;
+  x: number;
+  y: number;
+  swordCount: number;
+  rewardCoins: number;
+  rewardScore: number;
+}
+
 interface FighterMeta {
   isBot: boolean;
   deathMessage: string;
   publicKillAnnounce: boolean;
   shopUpgrades: Record<string, number>;
+  perks: Record<string, number>;
+  pendingPerkIds: string[];
   hitCooldowns: Map<string, number>;
   clashCooldownUntil: number;
   lastSlashAtMs: number;
@@ -55,6 +91,11 @@ interface FighterMeta {
   kbVy: number;
   comboCount: number;
   comboTimer: number;
+  streakKills: number;
+  bestStreak: number;
+  clutchKills: number;
+  aegisCooldown: number;
+  bladeTier: number;
   botTargetAngle: number;
   botRetargetTimer: number;
   botBoostTimer: number;
@@ -127,6 +168,12 @@ export class BladeRoom extends Room<{
   private bossSpawnTimer = 42;
   private orbMaintainTimer = 0;
   private metaSyncTimer = 0;
+  private objectiveBroadcastTimer = 0;
+  private forgeZone: ForgeZoneRuntime | null = null;
+  private forgeZoneSpawnTimer = OBJECTIVE_TUNING.FORGE_FIRST_SPAWN_SEC;
+  private bounty: BountyRuntime | null = null;
+  private bountyReassignTimer = OBJECTIVE_TUNING.BOUNTY_FIRST_ASSIGN_SEC;
+  private zoneSeq = 0;
   private matchEnded = false;
   private hostName = 'Arena Host';
 
@@ -208,6 +255,10 @@ export class BladeRoom extends Room<{
       const p = this.state.players.get(client.sessionId);
       if (!p || !payload) return;
       p.accountLevel = Math.max(1, Math.min(200, Math.floor(Number(payload.accountLevel) || 1)));
+    });
+
+    this.onMessage('choose_perk', (client, payload: any) => {
+      this.handleChoosePerk(client.sessionId, String(payload?.perkId || ''));
     });
 
     this.onMessage('ping', (client, payload: any) => {
@@ -374,20 +425,20 @@ export class BladeRoom extends Room<{
     p.bossKills = 0;
     p.pvpKills = 0;
     p.coins = 0;
-    p.invulnTimer = 2.0;
-    p.spawnProtectTimer = 2.0;
+    p.invulnTimer = RESPAWN_TUNING.SPAWN_PROTECTION_SEC;
+    p.spawnProtectTimer = RESPAWN_TUNING.SPAWN_PROTECTION_SEC;
     p.moveSpeed = Math.fround(loadout.speed || BLADE_PHYSICS.BASE_SPEED);
     p.swordOrbitSpeed = Math.fround(4.4 + (loadout.spinBonus || 0));
     p.swordSizeMult = Math.fround(loadout.swordSizeMult || 1.0);
     p.swordDamage = Math.round(24 * (loadout.damageMult || 1));
     p.weaponsCsv = `orbit:${p.swordCount}`;
-    this.recalcPlayerScale(p);
-
     this.fighterMeta.set(id, {
       isBot: cfg.isBot,
       deathMessage: cfg.deathMessage,
       publicKillAnnounce: cfg.publicKillAnnounce,
       shopUpgrades: cfg.shopUpgrades,
+      perks: {},
+      pendingPerkIds: [],
       hitCooldowns: new Map(),
       clashCooldownUntil: 0,
       lastSlashAtMs: 0,
@@ -395,22 +446,83 @@ export class BladeRoom extends Room<{
       kbVy: 0,
       comboCount: 0,
       comboTimer: 0,
+      streakKills: 0,
+      bestStreak: 0,
+      clutchKills: 0,
+      aegisCooldown: 0,
+      bladeTier: 1,
       botTargetAngle: Math.random() * SHARED_TWO_PI,
       botRetargetTimer: 0.4 + Math.random() * 1.1,
       botBoostTimer: 0,
       botAttackTimer: 0.8 + Math.random() * 1.5,
       lastInputCmd: { ...EMPTY_INPUT },
     });
+    this.recalcPlayerScale(p, id);
 
     return p;
   }
 
-  private recalcPlayerScale(p: PlayerStateType) {
+  private recalcPlayerScale(p: PlayerStateType, playerId?: string) {
     const s = Math.max(0, p.swordCount || 0);
     const lvl = Math.max(1, p.level || 1);
+    const meta = playerId ? this.fighterMeta.get(playerId) : undefined;
+    const tierDef = resolveBladeTier(s);
+    if (meta && tierDef.tier > meta.bladeTier && this.state.matchTime > 1.5) {
+      meta.bladeTier = tierDef.tier;
+      if (!p.isBot) {
+        this.fxQueue.push({
+          t: 'tier_up',
+          playerId,
+          tier: tierDef.tier,
+          name: tierDef.name,
+          accent: tierDef.accentColor,
+          x: Math.round(p.x),
+          y: Math.round(p.y),
+        });
+      }
+    } else if (meta) {
+      meta.bladeTier = tierDef.tier;
+    }
+    const titanMult = 1 + (meta?.perks?.titan_reach || 0) * 0.14;
     const scale = 1 + Math.min(1.15, Math.max(0, s - 2) * 0.038 + Math.max(0, lvl - 1) * 0.025);
     p.scale = Math.fround(scale);
-    p.swordRange = Math.fround(46 + Math.min(62, s * 2.8 + (scale - 1) * 32));
+    p.swordRange = Math.fround((46 + tierDef.reachBonus + Math.min(62, s * 2.8 + (scale - 1) * 32)) * titanMult);
+  }
+
+  private handleChoosePerk(sid: string, perkId: string) {
+    const p = this.state.players.get(sid);
+    const meta = this.fighterMeta.get(sid);
+    if (!p || !meta || !perkId) return;
+    const perkDef = RUN_PERKS.find((pk) => pk.id === perkId);
+    if (!perkDef) return;
+    if (meta.pendingPerkIds.length > 0 && !meta.pendingPerkIds.includes(perkId)) return;
+    const stacks = meta.perks[perkId] || 0;
+    if (stacks >= perkDef.maxStacks) return;
+    meta.perks[perkId] = stacks + 1;
+    meta.pendingPerkIds = [];
+
+    if (perkId === 'tempest_spin') {
+      p.swordOrbitSpeed = Math.fround(Math.min(10.5, (p.swordOrbitSpeed || 4.4) * 1.24));
+    } else if (perkId === 'titan_reach') {
+      this.recalcPlayerScale(p, sid);
+    } else if (perkId === 'vampiric_edge') {
+      p.nitro = Math.min(100, (p.nitro || 0) + 30);
+    } else if (perkId === 'aegis_counter') {
+      meta.aegisCooldown = 0;
+    }
+
+    this.fxQueue.push({
+      t: 'perk_picked',
+      playerId: sid,
+      perkId,
+      name: perkDef.name,
+      accent: perkDef.accent,
+      stacks: meta.perks[perkId],
+      x: Math.round(p.x),
+      y: Math.round(p.y),
+    });
+    const client = this.clients.find((c) => c.sessionId === sid);
+    client?.send('perk_state', { perks: { ...meta.perks }, pendingOffer: null });
   }
 
   private findSafeSpawnPoint(): { x: number; y: number } {
@@ -572,8 +684,8 @@ export class BladeRoom extends Room<{
     p.alive = true;
     p.isKing = false;
     p.respawnTimer = 0;
-    p.invulnTimer = 2.0;
-    p.spawnProtectTimer = 2.0;
+    p.invulnTimer = RESPAWN_TUNING.SPAWN_PROTECTION_SEC;
+    p.spawnProtectTimer = RESPAWN_TUNING.SPAWN_PROTECTION_SEC;
     p.outsideZoneTimer = 0;
     p.nitro = 100;
     p.boosting = false;
@@ -595,7 +707,8 @@ export class BladeRoom extends Room<{
     meta.kbVy = 0;
     meta.comboCount = 0;
     meta.comboTimer = 0;
-    this.recalcPlayerScale(p);
+    meta.streakKills = 0;
+    this.recalcPlayerScale(p, playerId);
   }
 
   private stepSimulation(ctx: StepContext) {
@@ -632,6 +745,7 @@ export class BladeRoom extends Room<{
         p.shieldTimer = Math.fround(Math.max(0, p.shieldTimer - dt));
         if (p.shieldTimer <= 0) p.shieldCount = 0;
       }
+      if (meta.aegisCooldown > 0) meta.aegisCooldown = Math.max(0, meta.aegisCooldown - dt);
       if (meta.comboTimer > 0) {
         meta.comboTimer = Math.max(0, meta.comboTimer - dt);
         if (meta.comboTimer <= 0) meta.comboCount = 0;
@@ -663,7 +777,21 @@ export class BladeRoom extends Room<{
           if (cmd.attack && p.slashCooldown <= 0) {
             meta.lastSlashAtMs = nowMs;
           }
+          const wasDashing = p.isDashing;
           applyBladeMovement(p, cmd, this.mapPhysicsCfg, dt);
+          if (!wasDashing && p.isDashing) {
+            const galeStacks = meta.perks?.gale_dash || 0;
+            if (galeStacks > 0) {
+              p.dashCooldown = Math.fround(p.dashCooldown * Math.pow(0.68, galeStacks));
+            }
+            this.fxQueue.push({
+              t: 'dash_burst',
+              playerId: sid,
+              x: Math.round(p.x),
+              y: Math.round(p.y),
+              ang: p.yaw || 0,
+            });
+          }
         }
       }
 
@@ -698,10 +826,14 @@ export class BladeRoom extends Room<{
     // 5. Lag-Compensated Blade Combat & 120ms Blade Clash Evaluation
     this.stepCombat(nowMs);
 
-    // 6. Update King Crown
+    // 6. Step Forge Surge Zone & Active Bounty Hook
+    this.stepForgeZone(dt);
+    this.stepBounty(dt);
+
+    // 7. Update King Crown
     this.updateKingCrown();
 
-    // 7. Maintain arena orbs & boss timer
+    // 8. Maintain arena orbs & boss timer
     this.orbMaintainTimer += dt;
     if (this.orbMaintainTimer >= 0.65) {
       this.orbMaintainTimer = 0;
@@ -727,17 +859,203 @@ export class BladeRoom extends Room<{
       if (!hasBoss) this.spawnEnemy(true);
     }
 
-    // 8. Broadcast batched FX events once per tick
+    // 9. Broadcast Forge Zone + Bounty objective snapshot at ~5Hz (no schema index changes needed!)
+    this.objectiveBroadcastTimer += dt;
+    if (this.objectiveBroadcastTimer >= 0.2) {
+      this.objectiveBroadcastTimer = 0;
+      this.broadcast('objective_state', {
+        forgeZone: this.forgeZone ? { ...this.forgeZone } : null,
+        bounty: this.bounty ? { ...this.bounty } : null,
+      });
+    }
+
+    // 10. Broadcast batched FX events once per tick
     if (this.fxQueue.length > 0) {
       this.broadcast('fx', this.fxQueue);
       this.fxQueue = [];
     }
 
-    // 9. Periodic matchmaking metadata refresh
+    // 11. Periodic matchmaking metadata refresh
     this.metaSyncTimer += dt;
     if (this.metaSyncTimer >= 5) {
       this.metaSyncTimer = 0;
       void this.syncMatchmakingMetadata();
+    }
+  }
+
+  private stepForgeZone(dt: number) {
+    if (!this.forgeZone) {
+      this.forgeZoneSpawnTimer -= dt;
+      if (this.forgeZoneSpawnTimer <= 0) {
+        const maxR = Math.max(280, Math.min(ARENA_RADIUS - 420, (this.state.safeRadius || ARENA_RADIUS) * 0.65));
+        const ang = Math.random() * SHARED_TWO_PI;
+        const r = Math.min(260, maxR * 0.35) + Math.sqrt(Math.random()) * Math.max(40, maxR - Math.min(260, maxR * 0.35));
+        this.forgeZone = {
+          id: `fz_${++this.zoneSeq}`,
+          x: Math.round(Math.cos(ang) * r),
+          y: Math.round(Math.sin(ang) * r),
+          radius: OBJECTIVE_TUNING.FORGE_RADIUS,
+          timeLeft: OBJECTIVE_TUNING.FORGE_ACTIVE_DURATION_SEC,
+          maxTime: OBJECTIVE_TUNING.FORGE_ACTIVE_DURATION_SEC,
+          progress: 0,
+          capturerId: '',
+          capturerName: '',
+          contested: false,
+        };
+        this.fxQueue.push({
+          t: 'zone_spawn',
+          x: this.forgeZone.x,
+          y: this.forgeZone.y,
+          radius: this.forgeZone.radius,
+        });
+      }
+      return;
+    }
+
+    const fz = this.forgeZone;
+    fz.timeLeft -= dt;
+    if (fz.timeLeft <= 0 || Math.hypot(fz.x, fz.y) > Math.max(200, (this.state.safeRadius || ARENA_RADIUS) - 60)) {
+      this.forgeZone = null;
+      this.forgeZoneSpawnTimer = OBJECTIVE_TUNING.FORGE_RESPAWN_INTERVAL_SEC;
+      return;
+    }
+
+    const inside: Array<[string, PlayerStateType]> = [];
+    const rSq = fz.radius * fz.radius;
+    for (const [sid, p] of this.state.players.entries()) {
+      if (!p.alive) continue;
+      const dx = p.x - fz.x;
+      const dy = p.y - fz.y;
+      if (dx * dx + dy * dy <= rSq) inside.push([sid, p]);
+    }
+
+    if (inside.length === 1) {
+      const [holderId, holder] = inside[0];
+      fz.contested = false;
+      if (fz.capturerId && fz.capturerId !== holderId) {
+        fz.progress = Math.max(0, fz.progress - (dt / OBJECTIVE_TUNING.FORGE_CAPTURE_TIME_SEC) * 1.4);
+        if (fz.progress <= 0.01) {
+          fz.capturerId = holderId;
+          fz.capturerName = holder.name;
+        }
+      } else {
+        fz.capturerId = holderId;
+        fz.capturerName = holder.name;
+        fz.progress = Math.min(1, fz.progress + dt / OBJECTIVE_TUNING.FORGE_CAPTURE_TIME_SEC);
+      }
+
+      if (fz.progress >= 1) {
+        const meta = this.fighterMeta.get(holderId);
+        const greedMult = 1 + (meta?.perks?.bounty_magnet || 0) * 0.35;
+        const bonusCoins = Math.round(OBJECTIVE_TUNING.FORGE_REWARD_COINS * greedMult);
+        holder.coins += bonusCoins;
+        holder.score += OBJECTIVE_TUNING.FORGE_REWARD_SCORE;
+        holder.nitro = Math.min(100, (holder.nitro || 0) + OBJECTIVE_TUNING.FORGE_REWARD_NITRO);
+        holder.speedBoostTimer = Math.max(holder.speedBoostTimer || 0, OBJECTIVE_TUNING.FORGE_FURY_DURATION_SEC * 0.75);
+        for (let b = 0; b < OBJECTIVE_TUNING.FORGE_REWARD_BLADES; b++) {
+          if (holder.swordCount < 24) {
+            holder.swordCount += 1;
+            holder.hp = holder.swordCount;
+            holder.maxHp = Math.max(holder.maxHp, holder.swordCount);
+            holder.weaponsCsv = `orbit:${holder.swordCount}`;
+          }
+        }
+        this.recalcPlayerScale(holder, holderId);
+        this.grantXp(holder, OBJECTIVE_TUNING.FORGE_REWARD_XP, holderId);
+        this.fxQueue.push({
+          t: 'zone_captured',
+          playerId: holderId,
+          playerName: holder.name,
+          x: fz.x,
+          y: fz.y,
+          coins: bonusCoins,
+          score: OBJECTIVE_TUNING.FORGE_REWARD_SCORE,
+          blades: OBJECTIVE_TUNING.FORGE_REWARD_BLADES,
+        });
+        this.forgeZone = null;
+        this.forgeZoneSpawnTimer = OBJECTIVE_TUNING.FORGE_RESPAWN_INTERVAL_SEC;
+      }
+    } else if (inside.length > 1) {
+      fz.contested = true;
+    } else {
+      fz.contested = false;
+      fz.progress = Math.max(0, fz.progress - dt * OBJECTIVE_TUNING.FORGE_DECAY_RATE * 0.25);
+      if (fz.progress <= 0) {
+        fz.capturerId = '';
+        fz.capturerName = '';
+      }
+    }
+  }
+
+  private stepBounty(dt: number) {
+    if (this.bounty) {
+      const target =
+        this.bounty.targetKind === 'player'
+          ? this.state.players.get(this.bounty.targetId)
+          : this.state.enemies.get(this.bounty.targetId);
+      const alive = target && (this.bounty.targetKind === 'player' ? (target as PlayerStateType).alive : (target.swordCount || 0) > 0);
+      if (!alive) {
+        this.bounty = null;
+        this.bountyReassignTimer = OBJECTIVE_TUNING.BOUNTY_REASSIGN_DELAY_SEC;
+      } else {
+        this.bounty.x = Math.round(target.x);
+        this.bounty.y = Math.round(target.y);
+        this.bounty.swordCount = target.swordCount || 1;
+        return;
+      }
+    }
+
+    this.bountyReassignTimer -= dt;
+    if (this.bountyReassignTimer > 0) return;
+
+    let best: BountyRuntime | null = null;
+    let bestScore = -Infinity;
+    for (const [pid, p] of this.state.players.entries()) {
+      if (!p.alive) continue;
+      const sc = (p.isKing ? 420 : 0) + (p.swordCount || 1) * 30 + (p.kills || 0) * 15;
+      if (sc > bestScore) {
+        bestScore = sc;
+        best = {
+          targetId: pid,
+          targetKind: 'player',
+          targetName: p.name || 'Rival',
+          x: Math.round(p.x),
+          y: Math.round(p.y),
+          swordCount: p.swordCount || 1,
+          rewardCoins: OBJECTIVE_TUNING.BOUNTY_REWARD_COINS,
+          rewardScore: OBJECTIVE_TUNING.BOUNTY_REWARD_SCORE,
+        };
+      }
+    }
+    for (const [eid, e] of this.state.enemies.entries()) {
+      if ((e.swordCount || 0) <= 0 || !e.isBoss) continue;
+      const sc = 550 + (e.swordCount || 1) * 25;
+      if (sc > bestScore) {
+        bestScore = sc;
+        best = {
+          targetId: eid,
+          targetKind: 'enemy',
+          targetName: e.name || 'Titan',
+          x: Math.round(e.x),
+          y: Math.round(e.y),
+          swordCount: e.swordCount || 1,
+          rewardCoins: OBJECTIVE_TUNING.BOUNTY_REWARD_COINS + 45,
+          rewardScore: OBJECTIVE_TUNING.BOUNTY_REWARD_SCORE + 120,
+        };
+      }
+    }
+    if (best) {
+      this.bounty = best;
+      this.fxQueue.push({
+        t: 'bounty_marked',
+        targetId: best.targetId,
+        targetName: best.targetName,
+        x: best.x,
+        y: best.y,
+        rewardCoins: best.rewardCoins,
+      });
+    } else {
+      this.bountyReassignTimer = 3.0;
     }
   }
 
@@ -1119,19 +1437,32 @@ export class BladeRoom extends Room<{
     const victim = this.state.players.get(victimId);
     if (!victim || !victim.alive) return;
 
-    // Shield absorbs a hit
+    // Shield absorbs a hit with crisp parry feedback
     if (!fromZone && victim.shieldCount > 0) {
       victim.shieldCount -= 1;
       if (victim.shieldCount <= 0) victim.shieldTimer = 0;
       victim.invulnTimer = 0.28;
-      this.fxQueue.push({ t: 'clash', x: Math.round(hitX), y: Math.round(hitY), win: true });
+      this.fxQueue.push({ t: 'parry', playerId: victimId, x: Math.round(hitX), y: Math.round(hitY) });
       return;
     }
 
+    const victimPreSwords = victim.swordCount || 1;
+    const victimMeta = this.fighterMeta.get(victimId);
     victim.swordCount = Math.max(0, victim.swordCount - 1);
     victim.hp = victim.swordCount;
     victim.weaponsCsv = `orbit:${victim.swordCount}`;
-    this.recalcPlayerScale(victim);
+    this.recalcPlayerScale(victim, victimId);
+
+    // Aegis Counter perk in multiplayer
+    if (victim.swordCount === 1 && victimMeta && (victimMeta.perks?.aegis_counter || 0) > 0 && victimMeta.aegisCooldown <= 0) {
+      const aegisStacks = victimMeta.perks.aegis_counter;
+      victimMeta.aegisCooldown = Math.max(7, 12 - (aegisStacks - 1) * 3);
+      victim.shieldCount = Math.max(1, victim.shieldCount);
+      victim.shieldTimer = Math.max(victim.shieldTimer, 1.8 + (aegisStacks - 1) * 0.6);
+      victim.speedBoostTimer = Math.max(victim.speedBoostTimer, 1.8);
+      victim.invulnTimer = Math.max(victim.invulnTimer, 0.35);
+      this.fxQueue.push({ t: 'parry', playerId: victimId, x: Math.round(victim.x), y: Math.round(victim.y), isAegis: true });
+    }
 
     // Scatter a dropped sword orb nearby
     const ang = Math.random() * SHARED_TWO_PI;
@@ -1154,9 +1485,17 @@ export class BladeRoom extends Room<{
 
     // Victim eliminated!
     const wasKing = victim.isKing;
+    const wasBounty = Boolean(this.bounty && this.bounty.targetKind === 'player' && this.bounty.targetId === victimId);
+    const victimBestStreak = victimMeta?.bestStreak || 0;
+    const victimClutchKills = victimMeta?.clutchKills || 0;
     victim.alive = false;
     victim.isKing = false;
-    victim.respawnTimer = victim.isBot ? 2.8 : 3.0;
+    victim.respawnTimer = victim.isBot ? 2.5 : RESPAWN_TUNING.AUTO_RESPAWN_COUNTDOWN_SEC;
+    if (victimMeta) {
+      victimMeta.streakKills = 0;
+      victimMeta.comboCount = 0;
+      victimMeta.comboTimer = 0;
+    }
 
     const attacker = attackerId ? this.state.players.get(attackerId) : null;
     const attackerMeta = attackerId ? this.fighterMeta.get(attackerId) : null;
@@ -1168,10 +1507,69 @@ export class BladeRoom extends Room<{
       if (!victim.isBot) attacker.pvpKills += 1;
       attackerMeta.comboCount += 1;
       attackerMeta.comboTimer = 5.0;
-      const rewardScore = (wasKing ? 180 : 75) + attackerMeta.comboCount * 20;
+      attackerMeta.streakKills += 1;
+      attackerMeta.bestStreak = Math.max(attackerMeta.bestStreak, attackerMeta.streakKills);
+      const streakTier = resolveStreakTier(attackerMeta.streakKills);
+      const streakMult = streakTier?.rewardMult || 1;
+      const greedMult = 1 + (attackerMeta.perks?.bounty_magnet || 0) * 0.35;
+      const isClutch =
+        attacker.swordCount <= RETENTION_LOOP_TUNING.CLUTCH_LOW_BLADE_THRESHOLD ||
+        victimPreSwords >= attacker.swordCount + RETENTION_LOOP_TUNING.CLUTCH_OUTNUMBERED_DIFF;
+
+      let rewardScore = Math.round(((wasKing ? 180 : 75) + attackerMeta.comboCount * 20) * streakMult);
+      let rewardCoins = Math.round((wasKing ? 60 : 25) * streakMult * greedMult);
+
+      if (wasBounty && this.bounty) {
+        const bCoins = Math.round(this.bounty.rewardCoins * greedMult);
+        rewardCoins += bCoins;
+        rewardScore += this.bounty.rewardScore;
+        attacker.nitro = Math.min(100, (attacker.nitro || 0) + OBJECTIVE_TUNING.BOUNTY_REWARD_NITRO);
+        this.fxQueue.push({
+          t: 'bounty_claimed',
+          playerId: attackerId,
+          targetName: victim.name,
+          coins: bCoins,
+          score: this.bounty.rewardScore,
+          x: Math.round(victim.x),
+          y: Math.round(victim.y),
+        });
+        this.bounty = null;
+        this.bountyReassignTimer = OBJECTIVE_TUNING.BOUNTY_REASSIGN_DELAY_SEC;
+      }
+
+      if (isClutch) {
+        attackerMeta.clutchKills += 1;
+        rewardCoins += RETENTION_LOOP_TUNING.CLUTCH_COIN_BONUS;
+        rewardScore += RETENTION_LOOP_TUNING.CLUTCH_SCORE_BONUS;
+        attacker.nitro = Math.min(100, (attacker.nitro || 0) + RETENTION_LOOP_TUNING.CLUTCH_NITRO_BONUS);
+        this.fxQueue.push({
+          t: 'clutch_kill',
+          playerId: attackerId,
+          victimName: victim.name,
+          coins: RETENTION_LOOP_TUNING.CLUTCH_COIN_BONUS,
+          x: Math.round(victim.x),
+          y: Math.round(victim.y),
+        });
+      }
+
+      const vampStacks = attackerMeta.perks?.vampiric_edge || 0;
+      if (vampStacks > 0 || isClutch) {
+        attacker.nitro = Math.min(100, (attacker.nitro || 0) + vampStacks * 25);
+        const addBlades = vampStacks + (isClutch ? RETENTION_LOOP_TUNING.CLUTCH_BLADE_RESTORE : 0);
+        for (let b = 0; b < addBlades; b++) {
+          if (attacker.swordCount < 24) {
+            attacker.swordCount += 1;
+            attacker.hp = attacker.swordCount;
+            attacker.maxHp = Math.max(attacker.maxHp, attacker.swordCount);
+            attacker.weaponsCsv = `orbit:${attacker.swordCount}`;
+          }
+        }
+        this.recalcPlayerScale(attacker, attackerId || undefined);
+      }
+
       attacker.score += rewardScore;
-      attacker.coins += wasKing ? 60 : 25;
-      this.grantXp(attacker, wasKing ? 90 : 45, attackerId || undefined);
+      attacker.coins += rewardCoins;
+      this.grantXp(attacker, (wasKing ? 90 : 45) + (wasBounty ? OBJECTIVE_TUNING.BOUNTY_REWARD_XP : 0), attackerId || undefined);
 
       this.fxQueue.push({
         t: 'kill_confirm',
@@ -1179,9 +1577,13 @@ export class BladeRoom extends Room<{
         x: Math.round(victim.x),
         y: Math.round(victim.y),
         rewardScore,
+        rewardCoins,
         isKing: wasKing,
         isBoss: false,
+        isClutch,
+        isBounty: wasBounty,
         combo: attackerMeta.comboCount,
+        streakKills: attackerMeta.streakKills,
       });
     }
 
@@ -1216,6 +1618,13 @@ export class BladeRoom extends Room<{
         bossKills: victim.bossKills,
         pvpKills: victim.pvpKills,
         coins: victim.coins,
+        bestStreak: victimBestStreak,
+        clutchKills: victimClutchKills,
+        activeHookLabel: this.forgeZone
+          ? 'Forge Surge Active · Jump back in!'
+          : this.bounty
+          ? `Bounty on ${this.bounty.targetName} · Claim +${this.bounty.rewardCoins} Coins!`
+          : 'Arena heated up · Jump back in!',
         survivalTime: Math.floor(this.state.matchTime),
         canRespawn: true,
         isMultiplayer: true,
@@ -1226,6 +1635,7 @@ export class BladeRoom extends Room<{
   private grantXp(p: PlayerStateType, amount: number, playerId?: string) {
     p.xp += Math.max(0, Math.round(amount));
     let leveledUp = false;
+    const meta = playerId ? this.fighterMeta.get(playerId) : undefined;
     while (p.xp >= p.xpToNext) {
       p.xp -= p.xpToNext;
       p.level += 1;
@@ -1236,8 +1646,22 @@ export class BladeRoom extends Room<{
         p.maxHp = Math.max(p.maxHp, p.swordCount);
         p.weaponsCsv = `orbit:${p.swordCount}`;
       }
-      this.recalcPlayerScale(p);
+      this.recalcPlayerScale(p, playerId);
       leveledUp = true;
+
+      if (playerId && !p.isBot && meta && RETENTION_LOOP_TUNING.PERK_OFFER_LEVELS.includes(p.level)) {
+        const choices = rollPerkChoices(meta.perks, RETENTION_LOOP_TUNING.PERK_CHOICES_COUNT);
+        meta.pendingPerkIds = choices.map((c) => c.id);
+        const client = this.clients.find((c) => c.sessionId === playerId);
+        client?.send('perk_state', {
+          perks: { ...meta.perks },
+          pendingOffer: {
+            level: p.level,
+            choices,
+            timeLeft: RETENTION_LOOP_TUNING.PERK_OFFER_DURATION_SEC,
+          },
+        });
+      }
     }
     if (leveledUp && playerId && !p.isBot) {
       const client = this.clients.find((c) => c.sessionId === playerId);

@@ -12,6 +12,19 @@ import {
   getKillStreakMeta,
 } from '../data/gameConfig.js';
 import { DEFAULT_DEATH_MESSAGE, sanitizeDeathMessage } from '../utils/sanitize.js';
+import {
+  COMBAT_FEEL_TUNING,
+  MOVEMENT_TUNING,
+  OBJECTIVE_TUNING,
+  RESPAWN_TUNING,
+  RETENTION_LOOP_TUNING,
+  RUN_PERKS,
+  SCALING_TUNING,
+  getNextStreakTier,
+  resolveBladeTier,
+  resolveStreakTier,
+  rollPerkChoices,
+} from '../../shared/retentionConfig.ts';
 
 const SHIELD_DURATION = 6.0;
 const SPEED_BOOST_DURATION = 4.5;
@@ -98,9 +111,16 @@ export class LocalSimulation {
     this.regicideUntil = 0;
     this.firstBloodClaimed = false;
     this.fxQueue = [];
-    this.input = { dx: 0, dy: 0, boost: false };
+    this.input = { dx: 0, dy: 0, boost: false, dashQueued: false };
     this.localDeathTimer = 0;
     this.pendingDeathPayload = null;
+
+    // Core Session Loop: High-Risk / High-Reward Arena Objectives & Active Bounty Hook
+    this.forgeZone = null;
+    this.forgeZoneSpawnTimer = this.isDemo ? 999 : OBJECTIVE_TUNING.FORGE_FIRST_SPAWN_SEC;
+    this.bounty = null;
+    this.bountyReassignTimer = this.isDemo ? 999 : OBJECTIVE_TUNING.BOUNTY_FIRST_ASSIGN_SEC;
+    this.activeHook = null;
 
     if (skipInitialWorld) {
       return;
@@ -270,14 +290,20 @@ export class LocalSimulation {
       orbitAngle: 0,
       weaponsCsv: `orbit:${startSwords}`,
       evolutionsCsv: '',
-      invulnTimer: 2.0,
+      invulnTimer: RESPAWN_TUNING.SPAWN_PROTECTION_SEC,
       spawnProtectTimer: 0,
       respawnTimer: 0,
       nitro: 100,
       boosting: false,
+      isDashing: false,
+      dashTimer: 0,
+      dashCooldown: 0,
+      furyTimer: 0,
       speedBoostTimer: 0,
       magnetTimer: 0,
       outsideZoneTimer: 0,
+      bladeTier: 1,
+      streakKills: 0,
     };
     this.players.set(id, p);
     this.playerMeta.set(id, {
@@ -287,6 +313,8 @@ export class LocalSimulation {
       shopUpgrades: cfg.isBot ? {} : cfg.shopUpgrades || {},
       weapons: { orbit: startSwords },
       evolutions: new Set(),
+      perks: {},
+      pendingPerkOffer: null,
       deathMessage: sanitizeDeathMessage(cfg.deathMessage),
       publicKillAnnounce: Boolean(cfg.publicKillAnnounce),
       hitCooldowns: new Map(),
@@ -294,10 +322,16 @@ export class LocalSimulation {
       isMoving: false,
       dirX: 0,
       dirY: 0,
+      lastFaceX: 1,
+      lastFaceY: 0,
       targetDirX: 0,
       targetDirY: 0,
       kbVx: 0,
       kbVy: 0,
+      dashDirX: 1,
+      dashDirY: 0,
+      parryWindowTimer: 0,
+      wasBoosting: false,
       idleTime: 0,
       anchorX: cfg.x,
       anchorY: cfg.y,
@@ -309,6 +343,11 @@ export class LocalSimulation {
       nitroCooldown: 0,
       comboCount: 0,
       comboTimer: 0,
+      streakKills: 0,
+      bestStreak: 0,
+      clutchKills: 0,
+      nearMissCooldown: 0,
+      aegisCooldown: 0,
       botThinkTimer: Math.random() * 0.14,
       pendingChoices: [],
       botSeed: cfg.botSeed || 1,
@@ -316,9 +355,10 @@ export class LocalSimulation {
     this._recalcPlayerScale(p);
   }
 
-  setInput(dx, dy, boost = false) {
+  setInput(dx, dy, boost = false, dash = false) {
     if (this.isDemo) return;
     this.input.boost = Boolean(boost);
+    if (dash) this.input.dashQueued = true;
     const len = Math.hypot(dx, dy);
     if (len > 0.01) {
       this.input.dx = dx / Math.max(1, len);
@@ -327,6 +367,92 @@ export class LocalSimulation {
       this.input.dx = 0;
       this.input.dy = 0;
     }
+  }
+
+  triggerDash(playerId = this.localId) {
+    if (this.isDemo) return false;
+    if (playerId === this.localId) {
+      this.input.dashQueued = true;
+      return true;
+    }
+    const meta = this.playerMeta.get(playerId);
+    if (meta) {
+      meta.dashQueued = true;
+      return true;
+    }
+    return false;
+  }
+
+  choosePerk(perkId, playerId = this.localId) {
+    const p = this.players.get(playerId);
+    const meta = this.playerMeta.get(playerId);
+    if (!p || !meta || !perkId) return false;
+    const perkDef = RUN_PERKS.find((pk) => pk.id === perkId);
+    if (!perkDef) return false;
+    if (meta.pendingPerkOffer && !meta.pendingPerkOffer.choices.some((c) => c.id === perkId)) {
+      return false;
+    }
+    const curStacks = meta.perks[perkId] || 0;
+    if (curStacks >= perkDef.maxStacks) return false;
+    meta.perks[perkId] = curStacks + 1;
+    meta.pendingPerkOffer = null;
+
+    if (perkId === 'tempest_spin') {
+      p.swordOrbitSpeed = Math.min(10.5, Number((p.swordOrbitSpeed * 1.24).toFixed(2)));
+    } else if (perkId === 'titan_reach') {
+      this._recalcPlayerScale(p);
+    } else if (perkId === 'vampiric_edge') {
+      p.nitro = Math.min(100, (p.nitro || 0) + 30);
+    } else if (perkId === 'aegis_counter') {
+      meta.aegisCooldown = 0;
+    }
+
+    this.fxQueue.push({
+      t: 'perk_picked',
+      playerId,
+      perkId,
+      name: perkDef.name,
+      accent: perkDef.accent,
+      stacks: meta.perks[perkId],
+      x: Math.round(p.x),
+      y: Math.round(p.y),
+    });
+    this._plantNextHook(p, meta, 'perk');
+    return true;
+  }
+
+  getLocalRetentionMeta() {
+    const lp = this.players.get(this.localId);
+    const meta = this.playerMeta.get(this.localId);
+    if (!lp || !meta) return null;
+    const bladeTier = resolveBladeTier(lp.swordCount || 0);
+    const streakTier = resolveStreakTier(meta.streakKills || 0);
+    const nextStreakTier = getNextStreakTier(meta.streakKills || 0);
+    const galeStacks = meta.perks?.gale_dash || 0;
+    const dashMaxCd = Number((MOVEMENT_TUNING.DASH_COOLDOWN_SEC * Math.pow(0.68, galeStacks)).toFixed(2));
+    return {
+      bladeTier,
+      streakKills: meta.streakKills || 0,
+      bestStreak: meta.bestStreak || 0,
+      clutchKills: meta.clutchKills || 0,
+      streakTier,
+      nextStreakTier,
+      perks: { ...(meta.perks || {}) },
+      pendingPerkOffer: meta.pendingPerkOffer
+        ? {
+            level: meta.pendingPerkOffer.level,
+            choices: meta.pendingPerkOffer.choices,
+            timeLeft: Math.max(0, Number((meta.pendingPerkOffer.expiresAt - this.matchTime).toFixed(1))),
+          }
+        : null,
+      dashCooldown: Number(Math.max(0, lp.dashCooldown || 0).toFixed(2)),
+      dashMaxCooldown: dashMaxCd,
+      isDashing: Boolean(lp.isDashing),
+      furyTimer: Number(Math.max(0, lp.furyTimer || 0).toFixed(1)),
+      forgeZone: this.forgeZone ? { ...this.forgeZone } : null,
+      bounty: this.bounty ? { ...this.bounty } : null,
+      activeHook: this.activeHook && this.activeHook.until > this.matchTime ? { ...this.activeHook } : null,
+    };
   }
 
   setPlayerInput(playerId, dx, dy, boost = false) {
@@ -586,15 +712,20 @@ export class LocalSimulation {
       this.pendingDeathPayload = null;
     }
     this._uncrownPlayer(p);
-    p.invulnTimer = 2.0;
-    p.spawnProtectTimer = 2.0;
+    p.invulnTimer = RESPAWN_TUNING.SPAWN_PROTECTION_SEC;
+    p.spawnProtectTimer = RESPAWN_TUNING.SPAWN_PROTECTION_SEC;
     p.nitro = 100;
     p.boosting = false;
+    p.isDashing = false;
+    p.dashTimer = 0;
+    p.dashCooldown = 0;
+    p.furyTimer = 0;
     p.shieldCount = 0;
     p.shieldTimer = 0;
     p.speedBoostTimer = 0;
     p.magnetTimer = 0;
     p.outsideZoneTimer = 0;
+    p.streakKills = 0;
     p.vx = 0;
     p.vy = 0;
     if (meta) {
@@ -607,6 +738,12 @@ export class LocalSimulation {
       meta.dirX = 0;
       meta.dirY = 0;
       meta.wantsBoost = false;
+      meta.dashQueued = false;
+      meta.parryWindowTimer = 0;
+      meta.wasBoosting = false;
+      meta.streakKills = 0;
+      meta.comboCount = 0;
+      meta.comboTimer = 0;
     }
     p.swordCount = Math.max(loadout.startingSwords, 2);
     p.hp = p.swordCount;
@@ -899,6 +1036,14 @@ export class LocalSimulation {
       }
       if ((p.speedBoostTimer || 0) > 0) p.speedBoostTimer = Math.max(0, p.speedBoostTimer - dt);
       if ((p.magnetTimer || 0) > 0) p.magnetTimer = Math.max(0, p.magnetTimer - dt);
+      if ((p.furyTimer || 0) > 0) p.furyTimer = Math.max(0, p.furyTimer - dt);
+      if ((p.dashCooldown || 0) > 0) p.dashCooldown = Math.max(0, p.dashCooldown - dt);
+      if ((meta.parryWindowTimer || 0) > 0) meta.parryWindowTimer = Math.max(0, meta.parryWindowTimer - dt);
+      if ((meta.nearMissCooldown || 0) > 0) meta.nearMissCooldown = Math.max(0, meta.nearMissCooldown - dt);
+      if ((meta.aegisCooldown || 0) > 0) meta.aegisCooldown = Math.max(0, meta.aegisCooldown - dt);
+      if (meta.pendingPerkOffer && this.matchTime >= meta.pendingPerkOffer.expiresAt) {
+        meta.pendingPerkOffer = null;
+      }
       if (meta.comboTimer > 0) {
         meta.comboTimer = Math.max(0, meta.comboTimer - dt);
         if (meta.comboTimer <= 0) meta.comboCount = 0;
@@ -940,6 +1085,11 @@ export class LocalSimulation {
       }
 
       meta.isMoving = Math.abs(dirX) > 0.04 || Math.abs(dirY) > 0.04;
+      if (meta.isMoving) {
+        const faceLen = Math.hypot(dirX, dirY) || 1;
+        meta.lastFaceX = dirX / faceLen;
+        meta.lastFaceY = dirY / faceLen;
+      }
       const movedFromAnchor = Math.hypot(p.x - (meta.anchorX ?? p.x), p.y - (meta.anchorY ?? p.y));
       if (!meta.isMoving || movedFromAnchor < 48) {
         meta.idleTime += dt;
@@ -952,6 +1102,29 @@ export class LocalSimulation {
         meta.anchorY = p.y;
       }
 
+      // Crisp Dash / Parry Surge trigger
+      const wantsDash = id === this.localId ? Boolean(this.input.dashQueued) : Boolean(meta.dashQueued);
+      if (id === this.localId) this.input.dashQueued = false;
+      else meta.dashQueued = false;
+
+      if (wantsDash && !p.isDashing && (p.dashCooldown || 0) <= 0 && (p.nitro || 0) >= MOVEMENT_TUNING.DASH_NITRO_COST) {
+        const galeStacks = meta.perks?.gale_dash || 0;
+        p.isDashing = true;
+        p.dashTimer = MOVEMENT_TUNING.DASH_DURATION_SEC * (1 + galeStacks * 0.14);
+        p.dashCooldown = MOVEMENT_TUNING.DASH_COOLDOWN_SEC * Math.pow(0.68, galeStacks);
+        p.nitro = Math.max(0, (p.nitro || 0) - MOVEMENT_TUNING.DASH_NITRO_COST);
+        meta.parryWindowTimer = MOVEMENT_TUNING.DASH_PARRY_WINDOW_SEC * (1 + galeStacks * 0.25);
+        meta.dashDirX = meta.isMoving ? meta.lastFaceX : (meta.lastFaceX || 1);
+        meta.dashDirY = meta.isMoving ? meta.lastFaceY : (meta.lastFaceY || 0);
+        this.fxQueue.push({
+          t: 'dash_burst',
+          playerId: id,
+          x: Math.round(p.x),
+          y: Math.round(p.y),
+          ang: Math.atan2(meta.dashDirY, meta.dashDirX),
+        });
+      }
+
       const wantsBoost = id === this.localId ? Boolean(this.input.boost) : Boolean(meta.wantsBoost);
       if (meta.nitroCooldown > 0) {
         meta.nitroCooldown = Math.max(0, meta.nitroCooldown - dt);
@@ -959,6 +1132,10 @@ export class LocalSimulation {
 
       const canBoost = wantsBoost && meta.isMoving && (p.nitro || 0) > 4 && meta.nitroCooldown <= 0;
       if (canBoost) {
+        if (!meta.wasBoosting && !p.isDashing) {
+          p.vx += (meta.lastFaceX || 0) * MOVEMENT_TUNING.NITRO_IGNITION_IMPULSE;
+          p.vy += (meta.lastFaceY || 0) * MOVEMENT_TUNING.NITRO_IGNITION_IMPULSE;
+        }
         p.boosting = true;
         p.nitro = Math.max(0, (p.nitro || 0) - dt * 30);
         if (p.nitro <= 1) {
@@ -969,14 +1146,25 @@ export class LocalSimulation {
         p.boosting = false;
         p.nitro = Math.min(100, (p.nitro || 0) + dt * 16);
       }
+      meta.wasBoosting = Boolean(p.boosting);
 
-      if (meta.isMoving) {
+      if (p.isDashing) {
+        p.dashTimer = Math.max(0, (p.dashTimer || 0) - dt);
+        const galeStacks = meta.perks?.gale_dash || 0;
+        const dashSpeed = Math.min(meta.speed, 500) * MOVEMENT_TUNING.DASH_SPEED_MULT * (1 + galeStacks * 0.12);
+        p.vx = meta.dashDirX * dashSpeed;
+        p.vy = meta.dashDirY * dashSpeed;
+        if (p.dashTimer <= 0) {
+          p.isDashing = false;
+        }
+      } else if (meta.isMoving) {
         const extraBlades = Math.max(0, (p.swordCount || 2) - 2);
         const sizeSlowMult = Math.max(0.65, 1 / (1 + extraBlades * 0.02 + Math.max(0, (p.scale || 1) - 1) * 0.16));
-        const potionMult = (p.speedBoostTimer || 0) > 0 ? 1.48 : 1;
+        const potionMult = (p.speedBoostTimer || 0) > 0 ? MOVEMENT_TUNING.POTION_SPEED_MULT : 1;
+        const furyMult = (p.furyTimer || 0) > 0 ? 1.16 : 1;
         const kingMult = p.isKing ? 1.04 : 1;
-        const nitroMult = p.boosting ? 1.54 : 1.0;
-        const effectiveSpeed = Math.min(meta.speed, 500) * sizeSlowMult * potionMult * kingMult * nitroMult;
+        const nitroMult = p.boosting ? MOVEMENT_TUNING.NITRO_MULTIPLIER : 1.0;
+        const effectiveSpeed = Math.min(meta.speed, 500) * sizeSlowMult * potionMult * furyMult * kingMult * nitroMult;
         const targetVx = dirX * effectiveSpeed;
         const targetVy = dirY * effectiveSpeed;
         const curSpd = Math.hypot(p.vx || 0, p.vy || 0);
@@ -1064,8 +1252,13 @@ export class LocalSimulation {
         let bestPullR = MAGNET_PULL_RADIUS;
         for (let i = 0; i < alivePickers.length; i++) {
           const picker = alivePickers[i];
-          if ((picker.p.magnetTimer || 0) <= 0) continue;
-          const pullR = MAGNET_PULL_RADIUS * Math.max(1, picker.p.scale || 1);
+          const perkMagnetStacks = picker.meta?.perks?.bounty_magnet || 0;
+          const hasActiveMagnet = (picker.p.magnetTimer || 0) > 0;
+          if (!hasActiveMagnet && perkMagnetStacks <= 0) continue;
+          const baseRadius = hasActiveMagnet
+            ? MAGNET_PULL_RADIUS + perkMagnetStacks * 45
+            : 145 + perkMagnetStacks * 38;
+          const pullR = baseRadius * Math.max(1, picker.p.scale || 1);
           const dx = picker.px - o.x;
           const dy = picker.py - o.y;
           const dSq = dx * dx + dy * dy;
@@ -1090,7 +1283,8 @@ export class LocalSimulation {
         const picker = alivePickers[i];
         const dx = o.x - picker.px;
         const dy = o.y - picker.py;
-        const effRSq = isMagnetTarget && (picker.p.magnetTimer || 0) > 0 ? picker.magRSq : picker.rSq;
+        const hasPull = (picker.p.magnetTimer || 0) > 0 || (picker.meta?.perks?.bounty_magnet || 0) > 0;
+        const effRSq = isMagnetTarget && hasPull ? picker.magRSq : picker.rSq;
         if (dx * dx + dy * dy < effRSq) {
           const { p, meta, id } = picker;
           if (o.kind === 'sword') {
@@ -1100,19 +1294,21 @@ export class LocalSimulation {
             p.shieldCount = Math.min(2, (p.shieldCount || 0) + 1);
             p.shieldTimer = SHIELD_DURATION;
             this.fxQueue.push({ t: 'dmg', x: p.x, y: p.y - 22, v: '+SHIELD 6s', c: 1 });
-            if (!p.isBot) this.fxQueue.push({ t: 'sfx', playerId: id, name: 'levelUp' });
+            if (!p.isBot) this.fxQueue.push({ t: 'sfx', playerId: id, name: 'shieldPickup' });
           } else if (o.kind === 'speed_potion') {
             p.speedBoostTimer = SPEED_BOOST_DURATION;
             p.nitro = Math.min(100, (p.nitro || 0) + 35);
             this.fxQueue.push({ t: 'dmg', x: p.x, y: p.y - 22, v: '+SPEED 4.5s', c: 1 });
-            if (!p.isBot) this.fxQueue.push({ t: 'sfx', playerId: id, name: 'nitro' });
+            if (!p.isBot) this.fxQueue.push({ t: 'sfx', playerId: id, name: 'speedPotion' });
           } else if (o.kind === 'magnet') {
             p.magnetTimer = MAGNET_DURATION;
             this.fxQueue.push({ t: 'dmg', x: p.x, y: p.y - 22, v: '+MAGNET 8s', c: 1 });
             if (!p.isBot) this.fxQueue.push({ t: 'sfx', playerId: id, name: 'levelUp' });
           } else if (o.kind === 'coin' || o.kind === 'coin_large') {
-            p.coins += o.value;
-            p.score += o.value * 4;
+            const greedMult = 1 + (meta?.perks?.bounty_magnet || 0) * 0.35;
+            const gainedCoins = Math.round(o.value * greedMult);
+            p.coins += gainedCoins;
+            p.score += gainedCoins * 4;
             if (!p.isBot) this.fxQueue.push({ t: 'sfx', playerId: id, name: 'coin' });
           }
           this.orbs.delete(oid);
@@ -1153,11 +1349,286 @@ export class LocalSimulation {
       }
     }
 
+    if (!this.isDemo) {
+      this._stepForgeZone(dt, alivePlayers);
+      this._stepBounty(dt);
+      this._stepNearMissDetection(alivePlayers);
+    }
+
     this._stepSpawning(dt, swordOrbs.length, coinOrbs.length, shieldOrbsCount, potionOrbsCount, magnetOrbsCount);
     this._stepEnemies(dt, alivePlayers, swordOrbs, coinOrbs);
 
     if (this.fxQueue.length > 0) {
-      this.onFx?.(this.fxQueue.splice(0, 40));
+      this.onFx?.(this.fxQueue.splice(0, 48));
+    }
+  }
+
+  _stepForgeZone(dt, alivePlayers) {
+    if (!this.forgeZone) {
+      this.forgeZoneSpawnTimer -= dt;
+      if (this.forgeZoneSpawnTimer <= 0) {
+        const maxR = Math.max(260, Math.min(ARENA_RADIUS - 420, (this.safeRadius || ARENA_RADIUS) * 0.65));
+        const ang = Math.random() * Math.PI * 2;
+        const r = Math.min(260, maxR * 0.35) + Math.sqrt(Math.random()) * Math.max(40, maxR - Math.min(260, maxR * 0.35));
+        this.forgeZone = {
+          id: `fz_${this.nextId++}`,
+          x: Math.round(Math.cos(ang) * r),
+          y: Math.round(Math.sin(ang) * r),
+          radius: OBJECTIVE_TUNING.FORGE_RADIUS,
+          timeLeft: OBJECTIVE_TUNING.FORGE_ACTIVE_DURATION_SEC,
+          maxTime: OBJECTIVE_TUNING.FORGE_ACTIVE_DURATION_SEC,
+          progress: 0,
+          capturerId: '',
+          capturerName: '',
+          contested: false,
+        };
+        this.fxQueue.push({
+          t: 'zone_spawn',
+          x: this.forgeZone.x,
+          y: this.forgeZone.y,
+          radius: this.forgeZone.radius,
+        });
+      }
+      return;
+    }
+
+    const fz = this.forgeZone;
+    fz.timeLeft -= dt;
+    if (fz.timeLeft <= 0 || Math.hypot(fz.x, fz.y) > Math.max(200, (this.safeRadius || ARENA_RADIUS) - 60)) {
+      this.forgeZone = null;
+      this.forgeZoneSpawnTimer = OBJECTIVE_TUNING.FORGE_RESPAWN_INTERVAL_SEC;
+      return;
+    }
+
+    const inside = [];
+    const rSq = fz.radius * fz.radius;
+    for (let i = 0; i < alivePlayers.length; i++) {
+      const p = alivePlayers[i];
+      const dx = p.x - fz.x;
+      const dy = p.y - fz.y;
+      if (dx * dx + dy * dy <= rSq) inside.push(p);
+    }
+
+    if (inside.length === 1) {
+      const holder = inside[0];
+      fz.contested = false;
+      if (fz.capturerId && fz.capturerId !== holder.id) {
+        fz.progress = Math.max(0, fz.progress - dt / OBJECTIVE_TUNING.FORGE_CAPTURE_TIME_SEC * 1.4);
+        if (fz.progress <= 0.01) {
+          fz.capturerId = holder.id;
+          fz.capturerName = holder.name;
+        }
+      } else {
+        fz.capturerId = holder.id;
+        fz.capturerName = holder.name;
+        fz.progress = Math.min(1, fz.progress + dt / OBJECTIVE_TUNING.FORGE_CAPTURE_TIME_SEC);
+      }
+
+      if (fz.progress >= 1) {
+        const meta = this.playerMeta.get(holder.id);
+        const greedMult = 1 + (meta?.perks?.bounty_magnet || 0) * 0.35;
+        const bonusCoins = Math.round(OBJECTIVE_TUNING.FORGE_REWARD_COINS * greedMult);
+        const bonusScore = OBJECTIVE_TUNING.FORGE_REWARD_SCORE;
+        holder.coins += bonusCoins;
+        holder.score += bonusScore;
+        holder.nitro = Math.min(100, (holder.nitro || 0) + OBJECTIVE_TUNING.FORGE_REWARD_NITRO);
+        holder.furyTimer = OBJECTIVE_TUNING.FORGE_FURY_DURATION_SEC;
+        if (meta) {
+          for (let b = 0; b < OBJECTIVE_TUNING.FORGE_REWARD_BLADES; b++) {
+            this._collectSword(holder, meta);
+          }
+          this._grantXp(holder, meta, OBJECTIVE_TUNING.FORGE_REWARD_XP);
+        }
+        this.fxQueue.push({
+          t: 'zone_captured',
+          playerId: holder.id,
+          playerName: holder.name,
+          x: fz.x,
+          y: fz.y,
+          coins: bonusCoins,
+          score: bonusScore,
+          blades: OBJECTIVE_TUNING.FORGE_REWARD_BLADES,
+        });
+        if (holder.id === this.localId && meta) {
+          this._plantNextHook(holder, meta, 'zone');
+        }
+        this.forgeZone = null;
+        this.forgeZoneSpawnTimer = OBJECTIVE_TUNING.FORGE_RESPAWN_INTERVAL_SEC;
+      }
+    } else if (inside.length > 1) {
+      fz.contested = true;
+    } else {
+      fz.contested = false;
+      fz.progress = Math.max(0, fz.progress - dt * OBJECTIVE_TUNING.FORGE_DECAY_RATE * 0.25);
+      if (fz.progress <= 0) {
+        fz.capturerId = '';
+        fz.capturerName = '';
+      }
+    }
+  }
+
+  _stepBounty(dt) {
+    if (this.bounty) {
+      const target =
+        this.bounty.targetKind === 'player'
+          ? this.players.get(this.bounty.targetId)
+          : this.enemies.get(this.bounty.targetId);
+      const alive = target && (this.bounty.targetKind === 'player' ? target.alive : (target.hp ?? target.swordCount ?? 0) > 0);
+      if (!alive || this.bounty.targetId === this.localId) {
+        this.bounty = null;
+        this.bountyReassignTimer = OBJECTIVE_TUNING.BOUNTY_REASSIGN_DELAY_SEC;
+      } else {
+        this.bounty.x = Math.round(target.x);
+        this.bounty.y = Math.round(target.y);
+        this.bounty.swordCount = target.swordCount || 1;
+        return;
+      }
+    }
+
+    this.bountyReassignTimer -= dt;
+    if (this.bountyReassignTimer > 0) return;
+
+    const lp = this.players.get(this.localId);
+    const lx = lp?.x || 0;
+    const ly = lp?.y || 0;
+    let best = null;
+    let bestScore = -Infinity;
+
+    this.players.forEach((p, pid) => {
+      if (pid === this.localId || !p.alive) return;
+      const dist = Math.hypot(p.x - lx, p.y - ly);
+      const score = (p.isKing ? 420 : 0) + (p.swordCount || 1) * 28 - dist * 0.08;
+      if (score > bestScore) {
+        bestScore = score;
+        best = {
+          targetId: pid,
+          targetKind: 'player',
+          targetName: p.name || 'Rival',
+          x: Math.round(p.x),
+          y: Math.round(p.y),
+          swordCount: p.swordCount || 1,
+          rewardCoins: OBJECTIVE_TUNING.BOUNTY_REWARD_COINS,
+          rewardScore: OBJECTIVE_TUNING.BOUNTY_REWARD_SCORE,
+        };
+      }
+    });
+
+    this.enemies.forEach((e, eid) => {
+      if ((e.hp ?? e.swordCount ?? 0) <= 0) return;
+      if (!e.isBoss && !e.isKing) return;
+      const dist = Math.hypot(e.x - lx, e.y - ly);
+      const score = (e.isBoss ? 520 : 380) + (e.swordCount || 1) * 24 - dist * 0.06;
+      if (score > bestScore) {
+        bestScore = score;
+        best = {
+          targetId: eid,
+          targetKind: 'enemy',
+          targetName: e.name || 'Boss',
+          x: Math.round(e.x),
+          y: Math.round(e.y),
+          swordCount: e.swordCount || 1,
+          rewardCoins: OBJECTIVE_TUNING.BOUNTY_REWARD_COINS + (e.isBoss ? 45 : 0),
+          rewardScore: OBJECTIVE_TUNING.BOUNTY_REWARD_SCORE + (e.isBoss ? 120 : 0),
+        };
+      }
+    });
+
+    if (best) {
+      this.bounty = best;
+      this.fxQueue.push({
+        t: 'bounty_marked',
+        targetId: best.targetId,
+        targetName: best.targetName,
+        x: best.x,
+        y: best.y,
+        rewardCoins: best.rewardCoins,
+      });
+    } else {
+      this.bountyReassignTimer = 3.0;
+    }
+  }
+
+  _stepNearMissDetection(alivePlayers) {
+    const lp = this.players.get(this.localId);
+    const meta = this.playerMeta.get(this.localId);
+    if (!lp || !lp.alive || !meta || (meta.nearMissCooldown || 0) > 0) return;
+    if ((lp.spawnProtectTimer || 0) > 0 || (lp.invulnTimer || 0) > 0) return;
+
+    const speedSq = (lp.vx || 0) ** 2 + (lp.vy || 0) ** 2;
+    const evadingFast = lp.isDashing || lp.boosting || speedSq > 360 * 360;
+    if (!evadingFast) return;
+
+    const mySwords = lp.swordCount || 1;
+    const prox = RETENTION_LOOP_TUNING.NEAR_MISS_PROXIMITY_PX;
+    for (let i = 0; i < alivePlayers.length; i++) {
+      const rival = alivePlayers[i];
+      if (rival.id === lp.id || !rival.alive) continue;
+      if ((rival.swordCount || 1) < mySwords + 1 && mySwords > 2) continue;
+      const dist = Math.hypot(rival.x - lp.x, rival.y - lp.y);
+      const edgeGap = dist - ((lp.swordRange || 46) + (rival.swordRange || 46));
+      if (edgeGap > 8 && edgeGap < prox) {
+        // Confirm player is skimming past / peeling away rather than running head-first into death
+        const awayDot = (lp.vx || 0) * (lp.x - rival.x) + (lp.vy || 0) * (lp.y - rival.y);
+        if (awayDot > 0) {
+          meta.nearMissCooldown = RETENTION_LOOP_TUNING.NEAR_MISS_COOLDOWN_SEC;
+          lp.nitro = Math.min(100, (lp.nitro || 0) + RETENTION_LOOP_TUNING.NEAR_MISS_NITRO_BONUS);
+          lp.coins += RETENTION_LOOP_TUNING.NEAR_MISS_COINS_BONUS;
+          lp.score += RETENTION_LOOP_TUNING.NEAR_MISS_SCORE_BONUS;
+          this.fxQueue.push({
+            t: 'near_miss',
+            playerId: lp.id,
+            x: Math.round(lp.x),
+            y: Math.round(lp.y),
+            nitro: RETENTION_LOOP_TUNING.NEAR_MISS_NITRO_BONUS,
+            coins: RETENTION_LOOP_TUNING.NEAR_MISS_COINS_BONUS,
+          });
+          break;
+        }
+      }
+    }
+  }
+
+  _plantNextHook(p, meta, source = 'kill') {
+    if (!p || p.id !== this.localId || this.isDemo) return;
+    if (meta?.pendingPerkOffer) {
+      this.activeHook = {
+        kind: 'perk',
+        label: 'UPGRADE READY',
+        sub: 'Pick 1 of 3 tactical blade perks',
+        until: this.matchTime + 8,
+      };
+      return;
+    }
+    const nextStreak = getNextStreakTier(meta?.streakKills || 0);
+    if (source === 'kill' && nextStreak && nextStreak.minKills - (meta?.streakKills || 0) === 1) {
+      this.activeHook = {
+        kind: 'streak',
+        label: `1 KILL TO ${nextStreak.label}!`,
+        sub: `Unlocks ${nextStreak.rewardMult}x coin & score bonus`,
+        until: this.matchTime + 7,
+      };
+      return;
+    }
+    if (this.forgeZone) {
+      this.activeHook = {
+        kind: 'forge',
+        label: 'FORGE SURGE ACTIVE',
+        sub: `Capture zone for +${OBJECTIVE_TUNING.FORGE_REWARD_BLADES} Blades & Fury`,
+        x: this.forgeZone.x,
+        y: this.forgeZone.y,
+        until: this.matchTime + 8,
+      };
+      return;
+    }
+    if (this.bounty) {
+      this.activeHook = {
+        kind: 'bounty',
+        label: `NEXT BOUNTY: ${this.bounty.targetName}`,
+        sub: `Hunt for +${this.bounty.rewardCoins} Bonus Coins`,
+        x: this.bounty.x,
+        y: this.bounty.y,
+        until: this.matchTime + 8,
+      };
     }
   }
 
@@ -1300,6 +1771,18 @@ export class LocalSimulation {
       const push = Math.min(4.2, (d - safeBorder) / 95 + 1.0);
       sx -= (bx / d) * push * 2.6;
       sy -= (by / d) * push * 2.6;
+    }
+
+    // Bots contest active Forge Surge Zones when within medium range to spark arena fights naturally
+    if (!this.isDemo && this.forgeZone) {
+      const fdx = this.forgeZone.x - bx;
+      const fdy = this.forgeZone.y - by;
+      const fd = Math.hypot(fdx, fdy);
+      if (fd > 36 && fd < 1050) {
+        const pull = fd < 420 ? 1.55 : 0.85;
+        sx += (fdx / fd) * pull;
+        sy += (fdy / fd) * pull;
+      }
     }
 
     let nearPrey = null;
@@ -1990,12 +2473,61 @@ export class LocalSimulation {
     this.enemies.delete(eid);
     this.enemyMeta.delete(eid);
     const wasKing = Boolean(enemy.isKing);
+    const wasBounty = Boolean(this.bounty && this.bounty.targetKind === 'enemy' && this.bounty.targetId === eid);
     const enemyDisplayName = enemy.name || 'Arena Guard';
     const attackerIsPlayer = Boolean(attacker && this.players.has(attacker.id));
-    const rewardScore = wasKing ? 500 : enemy.isBoss ? 500 : 40 + remainingSwords * 10;
-    const rewardCoins = wasKing ? 45 : enemy.isBoss ? 40 : 4;
+    const attackerMeta = attackerIsPlayer ? this.playerMeta.get(attacker.id) : null;
+    const streakTierNow = attackerMeta ? resolveStreakTier((attackerMeta.streakKills || 0) + 1) : null;
+    const streakMult = streakTierNow?.rewardMult || 1;
+    const greedMult = 1 + (attackerMeta?.perks?.bounty_magnet || 0) * 0.35;
+    let rewardScore = Math.round((wasKing ? 500 : enemy.isBoss ? 500 : 40 + remainingSwords * 10) * streakMult);
+    let rewardCoins = Math.round((wasKing ? 45 : enemy.isBoss ? 40 : 4) * streakMult * greedMult);
+
+    const isClutchKill = Boolean(
+      attackerIsPlayer &&
+      attacker.alive &&
+      ((attacker.swordCount || 1) <= RETENTION_LOOP_TUNING.CLUTCH_LOW_BLADE_THRESHOLD ||
+        remainingSwords >= (attacker.swordCount || 1) + RETENTION_LOOP_TUNING.CLUTCH_OUTNUMBERED_DIFF)
+    );
+
     if (attackerIsPlayer) {
       attacker.kills += 1;
+      if (attackerMeta) {
+        attackerMeta.streakKills = (attackerMeta.streakKills || 0) + 1;
+        attackerMeta.bestStreak = Math.max(attackerMeta.bestStreak || 0, attackerMeta.streakKills);
+        attacker.streakKills = attackerMeta.streakKills;
+      }
+      if (wasBounty && this.bounty) {
+        const bCoins = Math.round(this.bounty.rewardCoins * greedMult);
+        rewardCoins += bCoins;
+        rewardScore += this.bounty.rewardScore;
+        attacker.nitro = Math.min(100, (attacker.nitro || 0) + OBJECTIVE_TUNING.BOUNTY_REWARD_NITRO);
+        this.fxQueue.push({
+          t: 'bounty_claimed',
+          playerId: attacker.id,
+          targetName: enemyDisplayName,
+          coins: bCoins,
+          score: this.bounty.rewardScore,
+          x: Math.round(enemy.x),
+          y: Math.round(enemy.y),
+        });
+        this.bounty = null;
+        this.bountyReassignTimer = OBJECTIVE_TUNING.BOUNTY_REASSIGN_DELAY_SEC;
+      }
+      if (isClutchKill && attackerMeta) {
+        attackerMeta.clutchKills = (attackerMeta.clutchKills || 0) + 1;
+        rewardCoins += RETENTION_LOOP_TUNING.CLUTCH_COIN_BONUS;
+        rewardScore += RETENTION_LOOP_TUNING.CLUTCH_SCORE_BONUS;
+        attacker.nitro = Math.min(100, (attacker.nitro || 0) + RETENTION_LOOP_TUNING.CLUTCH_NITRO_BONUS);
+        this.fxQueue.push({
+          t: 'clutch_kill',
+          playerId: attacker.id,
+          victimName: enemyDisplayName,
+          coins: RETENTION_LOOP_TUNING.CLUTCH_COIN_BONUS,
+          x: Math.round(enemy.x),
+          y: Math.round(enemy.y),
+        });
+      }
       attacker.score += rewardScore;
       attacker.coins += rewardCoins;
     }
@@ -2016,23 +2548,28 @@ export class LocalSimulation {
     }
 
     if (attackerIsPlayer) {
-      const attackerMeta = this.playerMeta.get(attacker.id);
       if (attacker.alive && attackerMeta) {
-        attacker.nitro = Math.min(100, (attacker.nitro || 0) + 38);
+        const vampStacks = attackerMeta.perks?.vampiric_edge || 0;
+        attacker.nitro = Math.min(100, (attacker.nitro || 0) + 38 + vampStacks * 25);
         attackerMeta.nitroCooldown = 0;
-        if (attacker.swordCount < 30) {
-          attacker.swordCount += 1;
-          attacker.hp = attacker.swordCount;
-          attacker.maxHp = Math.max(1, attacker.swordCount);
-          attackerMeta.weapons.orbit = attacker.swordCount;
-          attacker.weaponsCsv = Object.entries(attackerMeta.weapons).map(([k, v]) => `${k}:${v}`).join(',');
-          this._recalcPlayerScale(attacker);
+        const bladesToAdd = 1 + vampStacks + (isClutchKill ? RETENTION_LOOP_TUNING.CLUTCH_BLADE_RESTORE : 0);
+        for (let b = 0; b < bladesToAdd; b++) {
+          if (attacker.swordCount < 30) {
+            attacker.swordCount += 1;
+            attacker.hp = attacker.swordCount;
+            attacker.maxHp = Math.max(1, attacker.swordCount);
+            attackerMeta.weapons.orbit = attacker.swordCount;
+            attacker.weaponsCsv = Object.entries(attackerMeta.weapons).map(([k, v]) => `${k}:${v}`).join(',');
+          }
         }
-        const killXp = wasKing
-          ? Math.max(150, remainingSwords * 20)
-          : enemy.isBoss
-          ? 140 + remainingSwords * 10
-          : Math.max(30, 22 + remainingSwords * 8);
+        this._recalcPlayerScale(attacker);
+        const killXp =
+          (wasKing
+            ? Math.max(150, remainingSwords * 20)
+            : enemy.isBoss
+            ? 140 + remainingSwords * 10
+            : Math.max(30, 22 + remainingSwords * 8)) +
+          (wasBounty ? OBJECTIVE_TUNING.BOUNTY_REWARD_XP : 0);
         this._grantXp(attacker, attackerMeta, killXp);
       }
       if (wasKing && attacker.alive) {
@@ -2045,11 +2582,15 @@ export class LocalSimulation {
         isPvp: false,
         isKing: wasKing,
         isBoss: Boolean(enemy.isBoss),
+        isClutch: isClutchKill,
+        isBounty: wasBounty,
         rewardScore,
         rewardCoins,
         x: enemy.x,
         y: enemy.y,
       });
+
+      this._plantNextHook(attacker, attackerMeta, 'kill');
 
       this.fxQueue.push({
         t: 'kill_feed',
@@ -2088,15 +2629,23 @@ export class LocalSimulation {
 
     victim.invulnTimer = 0.14;
     const victimMeta = this.playerMeta.get(victim.id);
-    if ((victim.shieldTimer || 0) > 0 || (victim.shieldCount || 0) > 0) {
-      victim.invulnTimer = 0.16;
-      this.fxQueue.push({ t: 'sword_clash', x: Math.round(hx), y: Math.round(hy) });
+    const victimPreHitSwords = victim.swordCount || 1;
+    const isDashParry = Boolean(victim.isDashing || (victimMeta?.parryWindowTimer || 0) > 0);
+    if ((victim.shieldTimer || 0) > 0 || (victim.shieldCount || 0) > 0 || isDashParry) {
+      victim.invulnTimer = isDashParry ? 0.24 : 0.16;
+      this.fxQueue.push({ t: 'parry', playerId: victim.id, x: Math.round(hx), y: Math.round(hy), isDashParry });
       if (attacker && victimMeta) {
         const dx = victim.x - attacker.x;
         const dy = victim.y - attacker.y;
         const d = Math.hypot(dx, dy) || 1;
-        victimMeta.kbVx += (dx / d) * 140;
-        victimMeta.kbVy += (dy / d) * 140;
+        victimMeta.kbVx += (dx / d) * 110;
+        victimMeta.kbVy += (dy / d) * 110;
+        if (attackerMeta) {
+          const galeBonus = 1 + (victimMeta.perks?.gale_dash || 0) * 0.28;
+          const parryKb = (isDashParry ? COMBAT_FEEL_TUNING.PARRY_KNOCKBACK : 260) * galeBonus;
+          attackerMeta.kbVx -= (dx / d) * parryKb;
+          attackerMeta.kbVy -= (dy / d) * parryKb;
+        }
       }
       return;
     }
@@ -2107,6 +2656,29 @@ export class LocalSimulation {
     victim.swordCount = Math.max(0, victim.swordCount - drop);
     victim.hp = victim.swordCount;
     victim.maxHp = Math.max(1, victim.swordCount);
+
+    // Aegis Counter perk: clutching at 1 blade pops an automatic parry shield & speed surge
+    if (victim.swordCount === 1 && victimMeta && (victimMeta.perks?.aegis_counter || 0) > 0 && (victimMeta.aegisCooldown || 0) <= 0) {
+      const aegisStacks = victimMeta.perks.aegis_counter;
+      victimMeta.aegisCooldown = Math.max(7, 12 - (aegisStacks - 1) * 3);
+      victim.shieldCount = Math.max(1, victim.shieldCount || 0);
+      victim.shieldTimer = Math.max(victim.shieldTimer || 0, 1.8 + (aegisStacks - 1) * 0.6);
+      victim.speedBoostTimer = Math.max(victim.speedBoostTimer || 0, 1.8);
+      victim.invulnTimer = Math.max(victim.invulnTimer || 0, 0.35);
+      this.fxQueue.push({ t: 'parry', playerId: victim.id, x: Math.round(victim.x), y: Math.round(victim.y), isAegis: true });
+    } else if (victim.swordCount === 1 && victim.id === this.localId && victimMeta && (victimMeta.nearMissCooldown || 0) <= 0) {
+      victimMeta.nearMissCooldown = RETENTION_LOOP_TUNING.NEAR_MISS_COOLDOWN_SEC;
+      victim.nitro = Math.min(100, (victim.nitro || 0) + RETENTION_LOOP_TUNING.NEAR_MISS_NITRO_BONUS);
+      this.fxQueue.push({
+        t: 'near_miss',
+        playerId: victim.id,
+        x: Math.round(victim.x),
+        y: Math.round(victim.y),
+        nitro: RETENTION_LOOP_TUNING.NEAR_MISS_NITRO_BONUS,
+        coins: 0,
+        lastBlade: true,
+      });
+    }
 
     if (victimMeta) {
       victimMeta.weapons.orbit = victim.swordCount;
@@ -2124,7 +2696,8 @@ export class LocalSimulation {
       const dx = victim.x - attacker.x;
       const dy = victim.y - attacker.y;
       const d = Math.hypot(dx, dy) || 1;
-      const kbForce = attackerHasShield ? 95 : attacker.swordCount > victim.swordCount ? 185 : 220;
+      const titanMult = 1 + (attackerMeta?.perks?.titan_reach || 0) * 0.3;
+      const kbForce = (attackerHasShield ? 95 : attacker.swordCount > victim.swordCount ? 185 : 220) * titanMult;
       victimMeta.kbVx += (dx / d) * kbForce;
       victimMeta.kbVy += (dy / d) * kbForce;
     }
@@ -2133,34 +2706,92 @@ export class LocalSimulation {
       victim.hp = 0;
       victim.alive = false;
       const wasKing = Boolean(victim.isKing);
+      const wasBounty = Boolean(this.bounty && this.bounty.targetKind === 'player' && this.bounty.targetId === victim.id);
       const victimDisplayName = victim.name;
       this._uncrownPlayer(victim);
+      const victimBestStreak = victimMeta?.bestStreak || 0;
+      const victimClutchKills = victimMeta?.clutchKills || 0;
       if (victimMeta) {
         victimMeta.comboCount = 0;
         victimMeta.comboTimer = 0;
+        victimMeta.streakKills = 0;
       }
-      victim.respawnTimer = Number((2 + Math.random() * 3).toFixed(2));
+      victim.streakKills = 0;
+      victim.respawnTimer = Number((2 + Math.random() * 2.5).toFixed(2));
       let streak = null;
       const msg = (attacker && attackerMeta?.deathMessage) || DEFAULT_DEATH_MESSAGE;
       if (attacker && attacker.id !== victim.id) {
-        const rewardScore = wasKing ? 500 : 250;
-        const rewardCoins = wasKing ? 45 : 20;
+        const nextStreakTier = attackerMeta ? resolveStreakTier((attackerMeta.streakKills || 0) + 1) : null;
+        const streakMult = nextStreakTier?.rewardMult || 1;
+        const greedMult = 1 + (attackerMeta?.perks?.bounty_magnet || 0) * 0.35;
+        let rewardScore = Math.round((wasKing ? 500 : 250) * streakMult);
+        let rewardCoins = Math.round((wasKing ? 45 : 20) * streakMult * greedMult);
+
+        const isClutchKill = Boolean(
+          attacker.alive &&
+          ((attacker.swordCount || 1) <= RETENTION_LOOP_TUNING.CLUTCH_LOW_BLADE_THRESHOLD ||
+            victimPreHitSwords >= (attacker.swordCount || 1) + RETENTION_LOOP_TUNING.CLUTCH_OUTNUMBERED_DIFF)
+        );
+
         attacker.pvpKills += 1;
         attacker.kills += 1;
+        if (attackerMeta) {
+          attackerMeta.streakKills = (attackerMeta.streakKills || 0) + 1;
+          attackerMeta.bestStreak = Math.max(attackerMeta.bestStreak || 0, attackerMeta.streakKills);
+          attacker.streakKills = attackerMeta.streakKills;
+        }
+        if (wasBounty && this.bounty) {
+          const bCoins = Math.round(this.bounty.rewardCoins * greedMult);
+          rewardCoins += bCoins;
+          rewardScore += this.bounty.rewardScore;
+          attacker.nitro = Math.min(100, (attacker.nitro || 0) + OBJECTIVE_TUNING.BOUNTY_REWARD_NITRO);
+          this.fxQueue.push({
+            t: 'bounty_claimed',
+            playerId: attacker.id,
+            targetName: victimDisplayName,
+            coins: bCoins,
+            score: this.bounty.rewardScore,
+            x: Math.round(victim.x),
+            y: Math.round(victim.y),
+          });
+          this.bounty = null;
+          this.bountyReassignTimer = OBJECTIVE_TUNING.BOUNTY_REASSIGN_DELAY_SEC;
+        }
+        if (isClutchKill && attackerMeta) {
+          attackerMeta.clutchKills = (attackerMeta.clutchKills || 0) + 1;
+          rewardCoins += RETENTION_LOOP_TUNING.CLUTCH_COIN_BONUS;
+          rewardScore += RETENTION_LOOP_TUNING.CLUTCH_SCORE_BONUS;
+          attacker.nitro = Math.min(100, (attacker.nitro || 0) + RETENTION_LOOP_TUNING.CLUTCH_NITRO_BONUS);
+          this.fxQueue.push({
+            t: 'clutch_kill',
+            playerId: attacker.id,
+            victimName: victimDisplayName,
+            coins: RETENTION_LOOP_TUNING.CLUTCH_COIN_BONUS,
+            x: Math.round(victim.x),
+            y: Math.round(victim.y),
+          });
+        }
+
         attacker.score += rewardScore;
         attacker.coins += rewardCoins;
         if (attacker.alive && attackerMeta) {
-          attacker.nitro = Math.min(100, (attacker.nitro || 0) + 45);
+          const vampStacks = attackerMeta.perks?.vampiric_edge || 0;
+          attacker.nitro = Math.min(100, (attacker.nitro || 0) + 45 + vampStacks * 25);
           attackerMeta.nitroCooldown = 0;
-          if (attacker.swordCount < 30) {
-            attacker.swordCount += 1;
-            attacker.hp = attacker.swordCount;
-            attacker.maxHp = Math.max(1, attacker.swordCount);
-            attackerMeta.weapons.orbit = attacker.swordCount;
-            attacker.weaponsCsv = Object.entries(attackerMeta.weapons).map(([k, v]) => `${k}:${v}`).join(',');
-            this._recalcPlayerScale(attacker);
+          const bladesToAdd = 1 + vampStacks + (isClutchKill ? RETENTION_LOOP_TUNING.CLUTCH_BLADE_RESTORE : 0);
+          for (let b = 0; b < bladesToAdd; b++) {
+            if (attacker.swordCount < 30) {
+              attacker.swordCount += 1;
+              attacker.hp = attacker.swordCount;
+              attacker.maxHp = Math.max(1, attacker.swordCount);
+              attackerMeta.weapons.orbit = attacker.swordCount;
+              attacker.weaponsCsv = Object.entries(attackerMeta.weapons).map(([k, v]) => `${k}:${v}`).join(',');
+            }
           }
-          const killXp = wasKing ? Math.max(150, (victim.level || 1) * 25) : Math.max(48, 38 + (victim.level || 1) * 14);
+          this._recalcPlayerScale(attacker);
+          const killXp =
+            (wasKing ? Math.max(150, (victim.level || 1) * 25) : Math.max(48, 38 + (victim.level || 1) * 14)) +
+            (wasBounty ? OBJECTIVE_TUNING.BOUNTY_REWARD_XP : 0);
           this._grantXp(attacker, attackerMeta, killXp);
         }
         if (wasKing && attacker.alive) {
@@ -2172,12 +2803,15 @@ export class LocalSimulation {
           isPvp: true,
           isKing: wasKing,
           isBoss: false,
+          isClutch: isClutchKill,
+          isBounty: wasBounty,
           taunt: msg,
           rewardScore,
           rewardCoins,
           x: victim.x,
           y: victim.y,
         });
+        this._plantNextHook(attacker, attackerMeta, 'kill');
       } else if (wasKing) {
         this.nextKingTime = Math.min(this.nextKingTime, this.matchTime + 6);
       }
@@ -2222,6 +2856,13 @@ export class LocalSimulation {
           pvpKills: victim.pvpKills,
           score: victim.score,
           coins: victim.coins,
+          bestStreak: victimBestStreak,
+          clutchKills: victimClutchKills,
+          activeHookLabel: this.forgeZone
+            ? 'Forge Surge Active · Jump back in!'
+            : this.bounty
+            ? `Bounty on ${this.bounty.targetName} · Claim +${this.bounty.rewardCoins} Coins!`
+            : 'Arena heated up · Jump back in!',
           canRespawn: Math.max(0, MATCH_DURATION_SECONDS - this.matchTime) > FINAL_SHOWDOWN_REMAINING_SECONDS,
         };
         this.onAnyKilled?.(victim.id, deathPayload);
@@ -2319,6 +2960,18 @@ export class LocalSimulation {
       }
 
       if (!p.isBot) {
+        if (!this.isDemo && RETENTION_LOOP_TUNING.PERK_OFFER_LEVELS.includes(p.level)) {
+          const choices = rollPerkChoices(meta.perks || {}, RETENTION_LOOP_TUNING.PERK_CHOICES_COUNT);
+          meta.pendingPerkOffer = {
+            level: p.level,
+            choices,
+            expiresAt: this.matchTime + RETENTION_LOOP_TUNING.PERK_OFFER_DURATION_SEC,
+          };
+          if (p.id === this.localId) {
+            p.invulnTimer = Math.max(p.invulnTimer || 0, RETENTION_LOOP_TUNING.PERK_SOLO_GRACE_SEC);
+            this._plantNextHook(p, meta, 'level');
+          }
+        }
         this.onAnyLevelUp?.(p.id, { level: p.level });
         if (p.id === this.localId) {
           this.onLevelUp?.({ level: p.level });
@@ -2357,13 +3010,32 @@ export class LocalSimulation {
 
   _recalcPlayerScale(p) {
     const meta = this.playerMeta.get(p.id);
-    const rangeBonus = meta?.swordRangeBonus || 0;
+    const tierDef = resolveBladeTier(p.swordCount || 0);
+    const prevTier = p.bladeTier || 1;
+    p.bladeTier = tierDef.tier;
+    if (!this.isDemo && p.id === this.localId && tierDef.tier > prevTier && this.matchTime > 1.5) {
+      this.fxQueue.push({
+        t: 'tier_up',
+        playerId: p.id,
+        tier: tierDef.tier,
+        name: tierDef.name,
+        accent: tierDef.accentColor,
+        x: Math.round(p.x),
+        y: Math.round(p.y),
+      });
+    }
+    const titanStacks = meta?.perks?.titan_reach || 0;
+    const rangeBonus = (meta?.swordRangeBonus || 0) + tierDef.reachBonus;
     const lvl = Math.max(1, p.level || 1);
     const growthTier = Math.floor(lvl / 5);
     p.scale = Math.min(2.2, Number((1 + growthTier * 0.16).toFixed(3)));
     const minOrbit = Math.round(30 * p.scale + 16);
-    const maxRange = Math.round(96 + rangeBonus + Math.max(0, p.scale - 1) * 36);
-    p.swordRange = Math.min(maxRange, Math.max(minOrbit, Math.round(46 + rangeBonus + (p.swordCount || 2) * 0.65 + growthTier * 5)));
+    const titanMult = 1 + titanStacks * 0.14;
+    const maxRange = Math.round((108 + rangeBonus + Math.max(0, p.scale - 1) * 36) * titanMult);
+    p.swordRange = Math.min(
+      maxRange,
+      Math.max(minOrbit, Math.round((46 + rangeBonus + (p.swordCount || 2) * 0.65 + growthTier * 5) * titanMult))
+    );
   }
 
   _spawnOrb(kind, x, y, value, ttl = 0) {
@@ -2422,16 +3094,18 @@ export class LocalSimulation {
 
     p.invulnTimer = isStationaryHit ? 0.18 : 0.16;
 
-    if ((p.shieldTimer || 0) > 0 || (p.shieldCount || 0) > 0) {
-      this.fxQueue.push({ t: 'sword_clash', x: Math.round(p.x), y: Math.round(p.y - 16) });
+    const isDashParry = Boolean(p.isDashing || (meta?.parryWindowTimer || 0) > 0);
+    if ((p.shieldTimer || 0) > 0 || (p.shieldCount || 0) > 0 || isDashParry) {
+      this.fxQueue.push({ t: 'parry', playerId: p.id, x: Math.round(p.x), y: Math.round(p.y - 16), isDashParry });
       if (enemy) {
         const dx = p.x - enemy.x;
         const dy = p.y - enemy.y;
         const d = Math.hypot(dx, dy) || 1;
         const em = this.enemyMeta.get(enemy.id);
         if (em) {
-          em.kbVx -= (dx / d) * 180;
-          em.kbVy -= (dy / d) * 180;
+          const parryPush = isDashParry ? COMBAT_FEEL_TUNING.PARRY_KNOCKBACK * 0.75 : 210;
+          em.kbVx -= (dx / d) * parryPush;
+          em.kbVy -= (dy / d) * parryPush;
         }
       }
       return;

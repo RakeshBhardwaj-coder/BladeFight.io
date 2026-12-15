@@ -39,6 +39,7 @@ import {
 import { recordLeaderboardResult } from './data/LocalLeaderboard.js';
 import { createDefaultProfile, loadPlayerProfile, savePlayerProfile } from './data/PlayerProfile.js';
 import { computeLevelState } from './data/ProgressionSystem.js';
+import { RESPAWN_TUNING } from '../shared/retentionConfig.ts';
 import { trackGameEvent } from './firebase/config.js';
 import {
   executeVerifiedMatchSubmission,
@@ -245,7 +246,7 @@ export default function App() {
           localSimRef.current.paused = true;
         }
         setDeathData(payload);
-      }, 2000);
+      }, RESPAWN_TUNING.DEATH_SPOTLIGHT_DELAY_MS);
     },
     [cancelRespawnCountdown, clearDeathDelay]
   );
@@ -816,6 +817,40 @@ export default function App() {
   const handleBoostChange = useCallback((active) => {
     boostRef.current = Boolean(active);
   }, []);
+
+  const handleChoosePerk = useCallback((perkId) => {
+    if (!perkId) return;
+    if (localSimRef.current) {
+      localSimRef.current.choosePerk?.(perkId);
+    } else if (multiplayerClient.room) {
+      multiplayerClient.choosePerk?.(perkId);
+    }
+  }, []);
+
+  const handleTriggerDash = useCallback(() => {
+    if (localSimRef.current) {
+      localSimRef.current.triggerDash?.();
+    } else if (multiplayerClient.room) {
+      multiplayerClient.triggerDash?.();
+    }
+  }, []);
+
+  // 1 / 2 / 3 instant keyboard shortcuts when a Mid-Run Perk choice tray is active
+  useEffect(() => {
+    const choices = screen === 'playing' && !paused && !deathData ? hud?.pendingPerkOffer?.choices : null;
+    if (!Array.isArray(choices) || choices.length === 0) return undefined;
+    const onKeyDown = (ev) => {
+      const tag = document.activeElement?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      const idx = ev.code === 'Digit1' ? 0 : ev.code === 'Digit2' ? 1 : ev.code === 'Digit3' ? 2 : -1;
+      if (idx >= 0 && choices[idx]?.id) {
+        ev.preventDefault();
+        handleChoosePerk(choices[idx].id);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [screen, paused, deathData, hud?.pendingPerkOffer, handleChoosePerk]);
 
   const finishLeaveToMenu = async () => {
     const curHud = hudRef.current;
@@ -1488,6 +1523,8 @@ export default function App() {
               });
             }}
             onLeaveMatch={handleLeaveMatch}
+            onChoosePerk={handleChoosePerk}
+            onTriggerDash={handleTriggerDash}
             onActivateNitro={() => localSimRef.current?.activateNitro?.()}
           />
 

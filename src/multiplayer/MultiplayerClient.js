@@ -263,6 +263,9 @@ class BladeMultiplayerClient {
     this._detachCallbacks = [];
     this._warmUpStarted = false;
     this._connectSeq = 0;
+    this.objectiveState = { forgeZone: null, bounty: null };
+    this.perkState = { perks: {}, pendingOffer: null };
+    this.streakKills = 0;
 
     // Pre-warm remote free-tier Colyseus server (Render / Koyeb / Fly.io) in the background on page load
     if (typeof window !== 'undefined' && getConfiguredRemoteEndpoint()) {
@@ -456,12 +459,37 @@ class BladeMultiplayerClient {
     }
 
     room.onMessage('fx', (batch) => {
-      if (Array.isArray(batch)) this.emit('fx', batch);
+      if (Array.isArray(batch)) {
+        for (let i = 0; i < batch.length; i++) {
+          const ev = batch[i];
+          if (ev?.t === 'kill_confirm' && ev.killerId === room.sessionId && typeof ev.streakKills === 'number') {
+            this.streakKills = ev.streakKills;
+          } else if (ev?.t === 'player_death' && ev.victimId === room.sessionId) {
+            this.streakKills = 0;
+          }
+        }
+        this.emit('fx', batch);
+      }
+    });
+    room.onMessage('objective_state', (payload) => {
+      this.objectiveState = {
+        forgeZone: payload?.forgeZone || null,
+        bounty: payload?.bounty || null,
+      };
+      this.emit('objective_state', this.objectiveState);
+    });
+    room.onMessage('perk_state', (payload) => {
+      this.perkState = {
+        perks: payload?.perks || {},
+        pendingOffer: payload?.pendingOffer || null,
+      };
+      this.emit('perk_state', this.perkState);
     });
     room.onMessage('level_up', (payload) => {
       this.emit('level_up', payload);
     });
     room.onMessage('died', (payload) => {
+      this.streakKills = 0;
       this.emit('died', payload);
       this.emit('player_killed', payload);
     });
@@ -889,7 +917,20 @@ class BladeMultiplayerClient {
   }
 
   respawn() {
+    this.streakKills = 0;
     this.room?.send('respawn');
+  }
+
+  triggerDash() {
+    this._pendingInput.dash = true;
+  }
+
+  choosePerk(perkId) {
+    if (!perkId || !this.room) return;
+    if (this.perkState?.pendingOffer) {
+      this.perkState = { ...this.perkState, pendingOffer: null };
+    }
+    this.room.send('choose_perk', { perkId });
   }
 
   updateDeathMessage(deathMessage, publicKillAnnounce) {
@@ -954,6 +995,9 @@ class BladeMultiplayerClient {
     const active = this.room;
     this._cleanupActivePrediction();
     this.room = null;
+    this.objectiveState = { forgeZone: null, bounty: null };
+    this.perkState = { perks: {}, pendingOffer: null };
+    this.streakKills = 0;
     this._clearSessionMeta();
     if (clearUrl) clearBrowserRoomUrl();
     if (active) {
