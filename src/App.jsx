@@ -494,6 +494,10 @@ export default function App() {
         if (!mounted) return;
         syncWithAuthenticatedUser(user);
       },
+      onAuthError: (msg) => {
+        if (!mounted || !msg) return;
+        setInviteToast(msg);
+      },
     });
 
     const unlockAudio = () => {
@@ -1331,14 +1335,20 @@ export default function App() {
                           soundEngine.play('click');
                           setActiveModal('account');
                         }}
-                        aria-label={`Player Level ${savedAccountLevel} Profile & Account`}
+                        aria-label={`Player Level ${savedAccountLevel} Profile & Google Sign-In`}
                         className="cartoon-btn-sm h-8 px-2 rounded-xl bg-[#23304C] hover:bg-[#2F4168] text-[#FFFDF7] flex items-center gap-1.5 cursor-pointer shrink-0"
                       >
                         <span className="w-5 h-5 rounded-lg bg-gradient-to-b from-[#FFD426] to-[#F59E0B] border-2 border-[#101521] text-[#2E1900] font-mono-num text-[10px] font-black flex items-center justify-center shrink-0">
                           {savedAccountLevel}
                         </span>
                         <span className="text-[10px] font-black text-[#FFD426] font-mono-num">LV.{savedAccountLevel}</span>
-                        <User className={`w-3.5 h-3.5 shrink-0 ${authUser && !authUser.isAnonymous ? 'text-[#34D399]' : 'text-[#38BDF8]'}`} />
+                        {authUser && !authUser.isAnonymous ? (
+                          <User className="w-3.5 h-3.5 shrink-0 text-[#34D399]" />
+                        ) : (
+                          <span className="px-1.5 py-0.5 rounded-md bg-[#38BDF8] text-[#082032] text-[9px] font-black leading-none">
+                            Sign In
+                          </span>
+                        )}
                       </button>
                     </div>
 
@@ -1577,8 +1587,8 @@ export default function App() {
                           soundEngine.play('click');
                           setActiveModal('account');
                         }}
-                        title="Player Level, Account Sign-In & Coin History"
-                        aria-label={`Player Level ${savedAccountLevel} Profile & Account`}
+                        title="Player Level, Google Sign-In & Coin History"
+                        aria-label={`Player Level ${savedAccountLevel} Profile & Google Sign-In`}
                         className="cartoon-btn-sm h-9 px-2.5 sm:px-3 rounded-2xl bg-[#23304C] hover:bg-[#2F4168] text-[#FFFDF7] flex items-center gap-2 cursor-pointer shrink-0"
                       >
                         <span className="w-6 h-6 rounded-xl bg-gradient-to-b from-[#FFD426] to-[#F59E0B] border-2 border-[#101521] text-[#2E1900] font-mono-num text-[11px] font-black flex items-center justify-center shrink-0">
@@ -1598,7 +1608,13 @@ export default function App() {
                             />
                           </div>
                         </div>
-                        <User className={`w-4 h-4 shrink-0 ${authUser && !authUser.isAnonymous ? 'text-[#34D399]' : 'text-[#38BDF8]'}`} />
+                        {authUser && !authUser.isAnonymous ? (
+                          <User className="w-4 h-4 shrink-0 text-[#34D399]" />
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-lg bg-[#38BDF8] text-[#082032] text-[10.5px] font-black leading-none whitespace-nowrap">
+                            Sign In
+                          </span>
+                        )}
                       </button>
                     </div>
 

@@ -335,7 +335,7 @@ function mergeTwoProfiles(cloudData, localProfile, user, isSameUserOrUpgrade = f
   return merged;
 }
 
-export function initFirebaseAuthSession({ onUserChanged } = {}) {
+export function initFirebaseAuthSession({ onUserChanged, onAuthError } = {}) {
   const unsub = onAuthStateChanged(auth, (user) => {
     onUserChanged?.(user || null);
   });
@@ -348,8 +348,10 @@ export function initFirebaseAuthSession({ onUserChanged } = {}) {
           onUserChanged?.(res.user);
         }
       })
-      .catch(() => {
-        // Ignore stale or cancelled redirect states
+      .catch((err) => {
+        if (err?.code) {
+          onAuthError?.(mapFirebaseAuthError(err));
+        }
       });
   }
   return unsub;
@@ -388,13 +390,14 @@ export function isGoogleSignInSupportedEnvironment() {
 
 export function mapFirebaseAuthError(err) {
   const code = String(err?.code || err?.message || '').toLowerCase();
+  const projectId = String(auth?.app?.options?.projectId || '').trim();
+  const host = typeof window !== 'undefined' ? String(window.location?.hostname || '').toLowerCase() : '';
+
   if (code.includes('unauthorized-domain') || code.includes('invalid_continue_uri')) {
-    const host = typeof window !== 'undefined' ? String(window.location?.hostname || '').toLowerCase() : '';
     const isEmbeddedHost = /(^|\.)(itch\.io|itch\.zone|hwcdn\.net)$/i.test(host);
     if (isEmbeddedHost) {
-      return 'Google Sign-In is unavailable on embedded game hosts. Your progress is automatically saved on this device!';
+      return 'Google Sign-In is unavailable inside embedded game frames. Open playbladefight.web.app or use Email Sign-In.';
     }
-    const projectId = String(auth?.app?.options?.projectId || '').trim();
     return host
       ? `Domain "${host}" is not authorized for Google Sign-In on Firebase project "${projectId || 'current'}". Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains.`
       : 'This domain is not authorized for Google Sign-In yet. Your progress is automatically saved on this device.';
@@ -403,10 +406,13 @@ export function mapFirebaseAuthError(err) {
     return 'Embedded browser mode detected. Your progress is automatically saved locally on this device.';
   }
   if (code.includes('popup-blocked')) {
-    return 'Popup was blocked by your browser. Please allow popups or continue playing with automatic local save.';
+    return 'Popup was blocked by your browser. Please allow popups for this site and try again.';
   }
   if (code.includes('popup-closed-by-user') || code.includes('cancelled-popup-request')) {
     return 'Sign-in window was closed before completing.';
+  }
+  if (code.includes('account-exists-with-different-credential')) {
+    return 'An account with this email already exists using Email & Password. Switch to Sign In with Email instead.';
   }
   if (code.includes('network-request-failed')) {
     return 'Network error while signing in. Check your connection and try again.';
@@ -420,7 +426,10 @@ export function mapFirebaseAuthError(err) {
   if (code.includes('weak-password')) return 'Password must be at least 6 characters.';
   if (code.includes('invalid-email')) return 'Please enter a valid email address.';
   if (code.includes('operation-not-allowed')) {
-    return 'Google Sign-In is not enabled for this host yet. Your progress is saved locally on this device.';
+    return `Google Sign-In is disabled in Firebase Console for project "${projectId || 'current'}". Enable Google under Authentication → Sign-in method, or use Email Sign-In.`;
+  }
+  if (code.includes('internal-error')) {
+    return 'Google Sign-In encountered a browser or OAuth setup error. Allow popups or try Email Sign-In.';
   }
   return 'Could not connect to Google right now. Your progress remains safely saved on this device.';
 }
@@ -428,7 +437,7 @@ export function mapFirebaseAuthError(err) {
 export async function signInPlayerWithGoogle() {
   if (!isGoogleSignInSupportedEnvironment()) {
     throw new Error(
-      'Google Sign-In is blocked inside itch.io iframes. Your coins, skins, level & face are saved automatically on this device!'
+      'Google Sign-In is blocked inside itch.io iframes. Open playbladefight.web.app or use Email Sign-In!'
     );
   }
   const current = auth.currentUser;
