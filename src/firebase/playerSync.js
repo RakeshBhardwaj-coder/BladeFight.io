@@ -1,12 +1,10 @@
 import {
   EmailAuthProvider,
-  GoogleAuthProvider,
   createUserWithEmailAndPassword,
   getRedirectResult,
   linkWithCredential,
   linkWithPopup,
   onAuthStateChanged,
-  signInWithCredential,
   signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
@@ -370,21 +368,6 @@ function isStandaloneFirebaseHosting() {
   }
 }
 
-const GOOGLE_AUTH_BRIDGE_ORIGIN = 'https://playbladefight.web.app';
-
-export function isEmbeddedItchEnvironment() {
-  if (typeof window === 'undefined') return false;
-  try {
-    const host = (window.location.hostname || '').toLowerCase();
-    if (host.endsWith('.itch.zone') || host.endsWith('.itch.io') || host.endsWith('.hwcdn.net')) {
-      return true;
-    }
-    return window.self !== window.top && host !== 'playbladefight.web.app' && host !== 'playbladefight.firebaseapp.com' && !host.endsWith('.run.app');
-  } catch {
-    return true;
-  }
-}
-
 export function isGoogleSignInSupportedEnvironment() {
   if (typeof window === 'undefined') return false;
   try {
@@ -400,16 +383,12 @@ export function mapFirebaseAuthError(err) {
   const host = typeof window !== 'undefined' ? String(window.location?.hostname || '').toLowerCase() : '';
 
   if (code.includes('unauthorized-domain') || code.includes('invalid_continue_uri')) {
-    const isEmbeddedHost = /(^|\.)(itch\.io|itch\.zone|hwcdn\.net)$/i.test(host);
-    if (isEmbeddedHost) {
-      return 'Google Sign-In bridge could not complete. Please allow popups or use Email Sign-In.';
-    }
     return host
       ? `Domain "${host}" is not authorized for Google Sign-In on Firebase project "${projectId || 'current'}". Add "${host}" under Firebase Console → Authentication → Settings → Authorized domains.`
       : 'This domain is not authorized for Google Sign-In yet. Your progress is automatically saved on this device.';
   }
   if (code.includes('operation-not-supported-in-this-environment')) {
-    return 'Embedded browser mode detected. Your progress is automatically saved locally on this device.';
+    return 'Embedded browser mode detected. Please allow popups or use Email Sign-In.';
   }
   if (code.includes('popup-blocked')) {
     return 'Popup was blocked by your browser. Please allow popups for this site and try again.';
@@ -440,123 +419,9 @@ export function mapFirebaseAuthError(err) {
   return 'Could not connect to Google right now. Your progress remains safely saved on this device.';
 }
 
-async function applyGoogleOAuthCredential(idToken, accessToken) {
-  const credential = GoogleAuthProvider.credential(idToken || undefined, accessToken || undefined);
-  const current = auth.currentUser;
-  if (current && current.isAnonymous) {
-    try {
-      const cred = await linkWithCredential(current, credential);
-      await trackGameEvent('login', { method: 'google_itch_linked' });
-      return { user: cred.user, linked: true };
-    } catch (linkErr) {
-      const code = String(linkErr?.code || '');
-      if (
-        code === 'auth/credential-already-in-use' ||
-        code === 'auth/email-already-in-use' ||
-        code === 'auth/provider-already-linked' ||
-        code === 'auth/operation-not-allowed'
-      ) {
-        const res = await signInWithCredential(auth, credential);
-        await trackGameEvent('login', { method: 'google_itch' });
-        return { user: res.user, linked: false };
-      }
-      throw linkErr;
-    }
-  }
-  const res = await signInWithCredential(auth, credential);
-  await trackGameEvent('login', { method: 'google_itch' });
-  return { user: res.user, linked: false };
-}
-
-function signInPlayerWithGoogleViaBridge() {
-  return new Promise((resolve, reject) => {
-    const bridgeId = `bf_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
-    const width = 480;
-    const height = 640;
-    const left = Math.max(0, Math.round(window.screenX + (window.outerWidth - width) / 2));
-    const top = Math.max(0, Math.round(window.screenY + (window.outerHeight - height) / 2));
-    const bridgeUrl = `${GOOGLE_AUTH_BRIDGE_ORIGIN}/?authBridge=google&origin=${encodeURIComponent(
-      window.location.origin
-    )}&bridgeId=${encodeURIComponent(bridgeId)}`;
-
-    const popup = window.open(
-      bridgeUrl,
-      'bf_google_auth',
-      `width=${width},height=${height},left=${left},top=${top},menubar=no,toolbar=no,location=yes,status=no`
-    );
-
-    if (!popup || popup.closed) {
-      reject(new Error('Popup was blocked by your browser. Please allow popups for itch.io and try again, or use Email Sign-In.'));
-      return;
-    }
-
-    let settled = false;
-    let closeCheckTimer = null;
-    let closeGraceTimer = null;
-    let timeoutTimer = null;
-
-    const cleanup = () => {
-      window.removeEventListener('message', onMessage);
-      if (closeCheckTimer !== null) window.clearInterval(closeCheckTimer);
-      if (closeGraceTimer !== null) window.clearTimeout(closeGraceTimer);
-      if (timeoutTimer !== null) window.clearTimeout(timeoutTimer);
-    };
-
-    const onMessage = async (event) => {
-      if (event.origin !== GOOGLE_AUTH_BRIDGE_ORIGIN) return;
-      const data = event.data;
-      if (!data || data.type !== 'BF_GOOGLE_AUTH_RESULT' || data.bridgeId !== bridgeId) return;
-      if (settled) return;
-      settled = true;
-      cleanup();
-      try {
-        popup.close();
-      } catch {
-        // Ignore cross-origin close restrictions
-      }
-      if (!data.ok) {
-        reject(new Error(data.error || 'Google Sign-In was cancelled.'));
-        return;
-      }
-      try {
-        const res = await applyGoogleOAuthCredential(data.idToken, data.accessToken);
-        resolve(res);
-      } catch (err) {
-        reject(new Error(mapFirebaseAuthError(err)));
-      }
-    };
-
-    window.addEventListener('message', onMessage);
-
-    closeCheckTimer = window.setInterval(() => {
-      if (settled) return;
-      if (popup.closed) {
-        if (closeGraceTimer === null) {
-          closeGraceTimer = window.setTimeout(() => {
-            if (settled) return;
-            settled = true;
-            cleanup();
-            reject(new Error('Sign-in window was closed before completing.'));
-          }, 900);
-        }
-      }
-    }, 350);
-
-    timeoutTimer = window.setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(new Error('Google Sign-In timed out. Please try again.'));
-    }, 180000);
-  });
-}
-
 export async function signInPlayerWithGoogle() {
   if (!isGoogleSignInSupportedEnvironment()) {
     throw new Error('Google Sign-In requires HTTP/HTTPS hosting.');
-  }
-  if (isEmbeddedItchEnvironment()) {
-    return await signInPlayerWithGoogleViaBridge();
   }
   const current = auth.currentUser;
   if (current && current.isAnonymous) {

@@ -58,17 +58,6 @@ async function bootstrap() {
   const rootEl = document.getElementById('root')!;
   const root = createRoot(rootEl);
 
-  const searchParams = new URLSearchParams(window.location.search);
-  if (searchParams.get('authBridge') === 'google') {
-    const { default: GoogleAuthBridge } = await import('./components/GoogleAuthBridge.jsx');
-    root.render(
-      <ErrorBoundary>
-        <GoogleAuthBridge />
-      </ErrorBoundary>
-    );
-    return;
-  }
-
   try {
     const { default: App } = await importAppWithRetry();
     root.render(

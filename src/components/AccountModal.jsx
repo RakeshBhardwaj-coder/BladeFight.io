@@ -359,25 +359,15 @@ export default function AccountModal({
                   ) : (
                     <div className="space-y-2.5 pt-1">
                       <p className="text-xs text-slate-300 font-bold">
-                        Google Sign-In popups are blocked inside embedded game frames. Use Email Sign-In or open the standalone web version to sign in with Google:
+                        Google Sign-In requires HTTP/HTTPS hosting. Please use Email Sign-In on local files:
                       </p>
-                      <div className="flex flex-wrap gap-2">
-                        <a
-                          href="https://playbladefight.web.app/"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="cartoon-btn-sm px-4 py-2 rounded-xl bg-[#FFFDF7] text-[#101521] text-xs font-display font-bold inline-flex items-center gap-1.5"
-                        >
-                          <span>Open playbladefight.web.app</span>
-                        </a>
-                        <button
-                          type="button"
-                          onClick={() => setAuthTab('signin')}
-                          className="cartoon-btn-sm px-4 py-2 rounded-xl bg-[#34D399] text-[#072617] text-xs font-display font-bold cursor-pointer"
-                        >
-                          Use Email Sign-In
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setAuthTab('signin')}
+                        className="cartoon-btn-sm px-4 py-2 rounded-xl bg-[#34D399] text-[#072617] text-xs font-display font-bold cursor-pointer"
+                      >
+                        Use Email Sign-In
+                      </button>
                     </div>
                   )
                 )}
