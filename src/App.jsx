@@ -49,6 +49,7 @@ import {
   initFirebaseAuthSession,
   loadAndMergeCloudProfile,
   scheduleCloudProfileSync,
+  signInPlayerWithGoogle,
   subscribeCloudPlayerLevel,
 } from './firebase/playerSync.js';
 import { multiplayerClient } from './multiplayer/MultiplayerClient.js';
@@ -127,6 +128,8 @@ export default function App() {
   const [respawnCountdown, setRespawnCountdown] = useState(null);
   const [authUser, setAuthUser] = useState(null);
   const [cloudStatus, setCloudStatus] = useState('syncing');
+  const [googleSignInBusy, setGoogleSignInBusy] = useState(false);
+  const [authModalError, setAuthModalError] = useState('');
 
   const localSimRef = useRef(null);
   const sceneRef = useRef(null);
@@ -372,6 +375,30 @@ export default function App() {
       demoSceneRef.current?.setCustomFaceTexture?.(url, Boolean(merged.customFace?.enabled));
     });
   }, []);
+
+  const handleDirectGoogleSignIn = useCallback(async () => {
+    if (googleSignInBusy) return;
+    soundEngine.unlock();
+    soundEngine.play('click');
+    setGoogleSignInBusy(true);
+    setAuthModalError('');
+    try {
+      const res = await signInPlayerWithGoogle();
+      if (res?.redirected) {
+        setInviteToast('Opening Google Sign-In...');
+        return;
+      }
+      if (res?.user) {
+        await syncWithAuthenticatedUser(res.user);
+        setInviteToast(res.linked ? 'Progress linked to Google!' : 'Signed in with Google!');
+      }
+    } catch (err) {
+      setAuthModalError(err?.message || 'Could not sign in with Google right now.');
+      setActiveModal('account');
+    } finally {
+      setGoogleSignInBusy(false);
+    }
+  }, [googleSignInBusy, syncWithAuthenticatedUser]);
 
   const commitPlayerName = useCallback(
     (rawName) => {
@@ -1333,23 +1360,37 @@ export default function App() {
                         onClick={() => {
                           soundEngine.unlock();
                           soundEngine.play('click');
+                          setAuthModalError('');
                           setActiveModal('account');
                         }}
-                        aria-label={`Player Level ${savedAccountLevel} Profile & Google Sign-In`}
+                        aria-label={`Player Level ${savedAccountLevel} Profile`}
                         className="cartoon-btn-sm h-8 px-2 rounded-xl bg-[#23304C] hover:bg-[#2F4168] text-[#FFFDF7] flex items-center gap-1.5 cursor-pointer shrink-0"
                       >
                         <span className="w-5 h-5 rounded-lg bg-gradient-to-b from-[#FFD426] to-[#F59E0B] border-2 border-[#101521] text-[#2E1900] font-mono-num text-[10px] font-black flex items-center justify-center shrink-0">
                           {savedAccountLevel}
                         </span>
                         <span className="text-[10px] font-black text-[#FFD426] font-mono-num">LV.{savedAccountLevel}</span>
-                        {authUser && !authUser.isAnonymous ? (
+                        {authUser && !authUser.isAnonymous && (
                           <User className="w-3.5 h-3.5 shrink-0 text-[#34D399]" />
-                        ) : (
-                          <span className="px-1.5 py-0.5 rounded-md bg-[#38BDF8] text-[#082032] text-[9px] font-black leading-none">
-                            Sign In
-                          </span>
                         )}
                       </button>
+                      {(!authUser || authUser.isAnonymous) && (
+                        <button
+                          type="button"
+                          onClick={handleDirectGoogleSignIn}
+                          disabled={googleSignInBusy}
+                          aria-label="Sign in with Google"
+                          className="cartoon-btn-sm h-8 px-2 rounded-xl bg-[#FFFDF7] hover:bg-slate-100 text-[#101521] flex items-center gap-1 text-[10px] font-display font-bold cursor-pointer shrink-0 disabled:opacity-60"
+                        >
+                          <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 shrink-0" aria-hidden="true">
+                            <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z" />
+                            <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z" />
+                            <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z" />
+                            <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z" />
+                          </svg>
+                          <span>{googleSignInBusy ? '...' : 'Sign In'}</span>
+                        </button>
+                      )}
                     </div>
 
                     <div className="pointer-events-none shrink-0 scale-[0.72] origin-center -my-3">
@@ -1585,10 +1626,11 @@ export default function App() {
                         onClick={() => {
                           soundEngine.unlock();
                           soundEngine.play('click');
+                          setAuthModalError('');
                           setActiveModal('account');
                         }}
-                        title="Player Level, Google Sign-In & Coin History"
-                        aria-label={`Player Level ${savedAccountLevel} Profile & Google Sign-In`}
+                        title="Player Level, Account & Coin History"
+                        aria-label={`Player Level ${savedAccountLevel} Profile`}
                         className="cartoon-btn-sm h-9 px-2.5 sm:px-3 rounded-2xl bg-[#23304C] hover:bg-[#2F4168] text-[#FFFDF7] flex items-center gap-2 cursor-pointer shrink-0"
                       >
                         <span className="w-6 h-6 rounded-xl bg-gradient-to-b from-[#FFD426] to-[#F59E0B] border-2 border-[#101521] text-[#2E1900] font-mono-num text-[11px] font-black flex items-center justify-center shrink-0">
@@ -1608,14 +1650,28 @@ export default function App() {
                             />
                           </div>
                         </div>
-                        {authUser && !authUser.isAnonymous ? (
+                        {authUser && !authUser.isAnonymous && (
                           <User className="w-4 h-4 shrink-0 text-[#34D399]" />
-                        ) : (
-                          <span className="px-2 py-0.5 rounded-lg bg-[#38BDF8] text-[#082032] text-[10.5px] font-black leading-none whitespace-nowrap">
-                            Sign In
-                          </span>
                         )}
                       </button>
+                      {(!authUser || authUser.isAnonymous) && (
+                        <button
+                          type="button"
+                          onClick={handleDirectGoogleSignIn}
+                          disabled={googleSignInBusy}
+                          title="Sign in directly with Google"
+                          aria-label="Sign in with Google"
+                          className="cartoon-btn-sm h-9 px-2.5 sm:px-3 rounded-2xl bg-[#FFFDF7] hover:bg-slate-100 text-[#101521] flex items-center gap-1.5 text-xs font-display font-bold cursor-pointer shrink-0 disabled:opacity-60"
+                        >
+                          <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0" aria-hidden="true">
+                            <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z" />
+                            <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z" />
+                            <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z" />
+                            <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z" />
+                          </svg>
+                          <span className="whitespace-nowrap">{googleSignInBusy ? 'Signing In...' : 'Sign In'}</span>
+                        </button>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -2348,8 +2404,12 @@ export default function App() {
           authUser={authUser}
           cloudStatus={cloudStatus}
           customFacePreview={customFacePreview}
+          initialError={authModalError}
           onAuthSynced={syncWithAuthenticatedUser}
-          onClose={() => setActiveModal(null)}
+          onClose={() => {
+            setAuthModalError('');
+            setActiveModal(null);
+          }}
         />
       )}
 

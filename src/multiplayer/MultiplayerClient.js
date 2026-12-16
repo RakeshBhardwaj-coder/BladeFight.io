@@ -216,7 +216,7 @@ function formatFriendlyNetworkError(err, fallbackMsg) {
       return 'Cannot reach the multiplayer server. Make sure you started the app with "npm run dev" (port 3000).';
     }
     if (!getConfiguredRemoteEndpoint() && /web\.app$|firebaseapp\.com$/i.test(host)) {
-      return 'No Colyseus game server is connected to playbladefight.web.app yet. Deploy render.yaml on Render (free tier) and set VITE_COLYSEUS_URL in .env.production before deploying to Firebase.';
+      return `No Colyseus game server is connected to ${host} yet. Deploy render.yaml on Render (free tier) and set VITE_COLYSEUS_URL in .env.production before deploying.`;
     }
   }
   return 'Free-tier Colyseus server is waking up or unreachable. Please wait 10 seconds and try again.';

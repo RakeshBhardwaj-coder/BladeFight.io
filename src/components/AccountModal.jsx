@@ -30,11 +30,12 @@ export default function AccountModal({
   authUser,
   cloudStatus = 'synced',
   customFacePreview = '',
+  initialError = '',
   onAuthSynced,
   onClose,
 }) {
   const [busy, setBusy] = useState(false);
-  const [errorMsg, setErrorMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState(initialError);
   const [successMsg, setSuccessMsg] = useState('');
   const [copiedUid, setCopiedUid] = useState(false);
 
