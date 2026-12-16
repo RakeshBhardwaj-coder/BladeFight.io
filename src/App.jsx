@@ -3,6 +3,7 @@ import {
   Loader2,
   Map as MapIcon,
   Play,
+  Share2,
   Smile,
   Sparkles,
   Swords,
@@ -61,6 +62,7 @@ import {
   toggleGameFullscreen,
 } from './utils/fullscreen.js';
 import {
+  SHARE_BASE_URL,
   clearBrowserRoomUrl,
   parseInviteFromLocation,
   parseInviteInput,
@@ -1094,6 +1096,24 @@ export default function App() {
     }
   };
 
+  const handleShareGame = async () => {
+    soundEngine.play('click');
+    const share = screen === 'playing' && isMultiplayer ? multiplayerClient.getRoomShareInfo() : null;
+    const res = await shareOrCopyInviteLink({
+      roomCode: share?.roomCode || share?.roomId,
+      mapId: share?.mapId || selectedMap,
+      title: 'Blade Fight.io — Endless Survival',
+    });
+    if (res.shared) {
+      handleBanner('Shared Blade Fight link!');
+    } else if (res.copied) {
+      handleBanner(`Link Copied: ${res.url || SHARE_BASE_URL}`);
+    } else {
+      handleBanner(res.url || SHARE_BASE_URL);
+    }
+    return res;
+  };
+
   const executeAutoRespawn = useCallback(async () => {
     // Never auto-respawn or auto-open a new game once the Arena Winner Panel has been triggered
     if (matchEndedRef.current || localSimRef.current?.phase === 'ended') {
@@ -1329,6 +1349,15 @@ export default function App() {
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         type="button"
+                        onClick={handleShareGame}
+                        aria-label="Share Game Link"
+                        title={`Share ${SHARE_BASE_URL}`}
+                        className="cartoon-btn-sm w-8 h-8 rounded-xl bg-gradient-to-b from-[#34D399] to-[#10B981] text-[#052014] flex items-center justify-center cursor-pointer"
+                      >
+                        <Share2 className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => {
                           soundEngine.unlock();
                           soundEngine.play('click');
@@ -1481,10 +1510,12 @@ export default function App() {
                           type="button"
                           onClick={handlePlaySolo}
                           disabled={joiningOnline}
-                          className="cartoon-btn h-11 px-5 rounded-xl bg-gradient-to-b from-[#FF8E2B] via-[#F97316] to-[#EA580C] text-[#FFFDF7] font-display font-bold text-base disabled:opacity-70 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 comic-stroke-sm"
+                          className="cartoon-btn arcade-play-btn h-11 px-5 rounded-xl disabled:opacity-70 flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
                         >
-                          <Play className="w-4 h-4 fill-current" />
-                          <span>{joiningOnline ? '...' : 'PLAY!'}</span>
+                          <Play className="relative z-10 w-4 h-4 fill-[#FEF08A] text-[#1A0B02] stroke-[2.2] drop-shadow-[0_1.5px_0_#090D16] shrink-0" />
+                          <span className="relative z-10 arcade-play-text text-[17px] leading-none">
+                            {joiningOnline ? '...' : 'PLAY!'}
+                          </span>
                         </button>
                       </div>
 
@@ -1497,10 +1528,12 @@ export default function App() {
                             setRoomModalTab('create');
                             setActiveModal('room');
                           }}
-                          className="cartoon-btn-sm h-9 px-2 rounded-xl bg-gradient-to-b from-[#34D399] to-[#10B981] text-[#082417] font-display text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+                          className="cartoon-btn-sm arcade-room-btn h-9 px-1.5 rounded-xl flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
                         >
-                          <Users className="w-3.5 h-3.5 shrink-0" />
-                          <span>Friends Room</span>
+                          <Users className="relative z-10 w-3.5 h-3.5 text-[#D1FAE5] drop-shadow-[0_1.5px_0_#05160E] shrink-0" />
+                          <span className="relative z-10 arcade-room-text text-[10.5px] sm:text-[11px] leading-none">
+                            Create Friend Room
+                          </span>
                         </button>
                         <button
                           type="button"
@@ -1510,7 +1543,7 @@ export default function App() {
                             setRoomModalTab('join');
                             setActiveModal('room');
                           }}
-                          className="cartoon-btn-sm h-9 px-2 rounded-xl bg-gradient-to-b from-[#38BDF8] to-[#0284C7] text-[#FFFDF7] font-display text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
+                          className="cartoon-btn-sm h-9 px-1.5 rounded-xl bg-gradient-to-b from-[#38BDF8] to-[#0284C7] text-[#FFFDF7] font-display text-[11px] font-bold tracking-wide comic-stroke-sm flex items-center justify-center gap-1 cursor-pointer whitespace-nowrap"
                         >
                           <UserPlus className="w-3.5 h-3.5 shrink-0 text-[#E0F2FE]" />
                           <span>Join Code</span>
@@ -1570,6 +1603,16 @@ export default function App() {
                     </div>
 
                     <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={handleShareGame}
+                        aria-label="Share Game Link"
+                        title={`Share ${SHARE_BASE_URL}`}
+                        className="cartoon-btn-sm h-9 sm:h-10 md:h-11 px-2.5 sm:px-3 rounded-2xl bg-gradient-to-b from-[#34D399] to-[#10B981] text-[#052014] flex items-center gap-1.5 font-display text-xs sm:text-sm font-bold cursor-pointer"
+                      >
+                        <Share2 className="w-4 h-4 shrink-0" />
+                        <span className="hidden sm:inline">Share</span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => {
@@ -1735,14 +1778,16 @@ export default function App() {
                           type="button"
                           onClick={handlePlaySolo}
                           disabled={joiningOnline}
-                          className="cartoon-btn h-11 md:h-12 [@media(max-height:680px)]:h-10 px-6 md:px-7 rounded-2xl bg-gradient-to-b from-[#FF8E2B] via-[#F97316] to-[#EA580C] text-[#FFFDF7] font-display font-bold text-base md:text-lg disabled:opacity-70 flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 comic-stroke-sm"
+                          className="cartoon-btn arcade-play-btn h-11 md:h-12 [@media(max-height:680px)]:h-10 px-6 md:px-7 rounded-2xl disabled:opacity-70 flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap shrink-0"
                         >
-                          <Play className="w-4 h-4 fill-current" />
-                          <span>{joiningOnline ? '...' : 'PLAY!'}</span>
+                          <Play className="relative z-10 w-4 h-4 md:w-5 md:h-5 fill-[#FEF08A] text-[#1A0B02] stroke-[2.2] drop-shadow-[0_1.5px_0_#090D16] shrink-0" />
+                          <span className="relative z-10 arcade-play-text text-lg md:text-[21px] leading-none">
+                            {joiningOnline ? '...' : 'PLAY!'}
+                          </span>
                         </button>
                       </div>
 
-                      {/* Play with Friends & Join Actions */}
+                      {/* Create Friend Room & Join Actions */}
                       <div className="grid grid-cols-2 gap-2 w-full">
                         <button
                           type="button"
@@ -1752,10 +1797,12 @@ export default function App() {
                             setRoomModalTab('create');
                             setActiveModal('room');
                           }}
-                          className="cartoon-btn-sm h-10 md:h-11 [@media(max-height:680px)]:h-9 px-2 rounded-2xl bg-gradient-to-b from-[#34D399] to-[#10B981] text-[#082417] font-display text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shadow-[0_2px_0_#064e3b]"
+                          className="cartoon-btn-sm arcade-room-btn h-10 md:h-11 [@media(max-height:680px)]:h-9 px-2 rounded-2xl flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
                         >
-                          <Users className="w-4 h-4 shrink-0" />
-                          <span>Play with Friends</span>
+                          <Users className="relative z-10 w-4 h-4 text-[#D1FAE5] drop-shadow-[0_1.5px_0_#05160E] shrink-0" />
+                          <span className="relative z-10 arcade-room-text text-[11.5px] sm:text-[13px] leading-none">
+                            Create Friend Room
+                          </span>
                         </button>
 
                         <button
@@ -1766,7 +1813,7 @@ export default function App() {
                             setRoomModalTab('join');
                             setActiveModal('room');
                           }}
-                          className="cartoon-btn-sm h-10 md:h-11 [@media(max-height:680px)]:h-9 px-2 rounded-2xl bg-gradient-to-b from-[#38BDF8] to-[#0284C7] text-[#FFFDF7] font-display text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shadow-[0_2px_0_#0369a1]"
+                          className="cartoon-btn-sm h-10 md:h-11 [@media(max-height:680px)]:h-9 px-2 rounded-2xl bg-gradient-to-b from-[#38BDF8] to-[#0284C7] text-[#FFFDF7] font-display text-xs sm:text-[13px] font-bold tracking-wide comic-stroke-sm flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap shadow-[0_2px_0_#0369a1]"
                         >
                           <UserPlus className="w-4 h-4 shrink-0 text-[#E0F2FE]" />
                           <span>Join with Code</span>
@@ -1942,6 +1989,7 @@ export default function App() {
             canInvite={true}
             respawnCountdown={respawnCountdown}
             onCopyInvite={handleCopyInvite}
+            onShareGame={handleShareGame}
             onOpenRoomModal={() => setActiveModal('room')}
             onBoostChange={handleBoostChange}
             onTogglePause={handleTogglePause}
@@ -1975,11 +2023,10 @@ export default function App() {
           bestScore={profile.bestScore}
           deathCount={matchDeathCount}
           autoRespawnPaused={false}
-          hasAdblock={false}
           adNotice={adNotice}
           onAutoRespawn={executeAutoRespawn}
-          onWatchAdForCoins={handleDeathOptionalAd}
           onPlayAgain={isMultiplayer ? handlePlayOnline : handlePlaySolo}
+          onShareGame={handleShareGame}
           onLeaveArena={handleLeaveMatch}
           gamepadConnected={gamepadConnected}
         />

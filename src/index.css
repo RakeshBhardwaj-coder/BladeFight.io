@@ -127,6 +127,77 @@
     0 1px 0 #0A0E17;
 }
 
+/* Upgraded Arcade CTA Typography & Glossy Surfaces */
+.arcade-play-btn {
+  position: relative;
+  overflow: hidden;
+  background-image: linear-gradient(180deg, #FFB830 0%, #FF7B1A 52%, #E04808 100%);
+  border: 3px solid #101521;
+  box-shadow:
+    inset 0 3px 0 rgba(255, 248, 220, 0.55),
+    inset 0 -3px 0 rgba(124, 34, 4, 0.45),
+    0 4px 0 #0A0E17,
+    0 8px 18px rgba(249, 115, 22, 0.35);
+}
+
+.arcade-play-btn::after {
+  content: '';
+  position: absolute;
+  inset: 2px 4px auto 4px;
+  height: 44%;
+  border-radius: inherit;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.34) 0%, rgba(255, 255, 255, 0) 100%);
+  pointer-events: none;
+}
+
+.arcade-play-text {
+  font-family: var(--font-display);
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #FFFDF7;
+  text-shadow:
+    -1.75px -1.75px 0 #1A0B02,
+     1.75px -1.75px 0 #1A0B02,
+    -1.75px  1.75px 0 #1A0B02,
+     1.75px  1.75px 0 #1A0B02,
+     0px     3px    0 #090D16;
+}
+
+.arcade-room-btn {
+  position: relative;
+  overflow: hidden;
+  background-image: linear-gradient(180deg, #3EE6A5 0%, #10B981 55%, #047857 100%);
+  border: 2.5px solid #101521;
+  box-shadow:
+    inset 0 2.5px 0 rgba(236, 253, 245, 0.48),
+    inset 0 -2.5px 0 rgba(4, 60, 42, 0.42),
+    0 3px 0 #0A0E17;
+}
+
+.arcade-room-btn::after {
+  content: '';
+  position: absolute;
+  inset: 2px 4px auto 4px;
+  height: 42%;
+  border-radius: inherit;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.28) 0%, rgba(255, 255, 255, 0) 100%);
+  pointer-events: none;
+}
+
+.arcade-room-text {
+  font-family: var(--font-display);
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: #FFFDF7;
+  text-shadow:
+    -1.4px -1.4px 0 #072015,
+     1.4px -1.4px 0 #072015,
+    -1.4px  1.4px 0 #072015,
+     1.4px  1.4px 0 #072015,
+     0px    2px    0 #05160E;
+}
+
 /* Custom scrollbars for cartoon modal panels */
 .custom-scroll::-webkit-scrollbar {
   width: 7px;

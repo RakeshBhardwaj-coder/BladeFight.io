@@ -325,9 +325,9 @@ export default function RoomModal({
                 setTab('create');
                 setErrorMsg('');
               }}
-              className={`h-10 rounded-xl font-display text-xs sm:text-sm font-black flex items-center justify-center gap-1.5 transition cursor-pointer ${
+              className={`h-10 rounded-xl font-display text-xs sm:text-sm font-bold tracking-wide flex items-center justify-center gap-1.5 transition cursor-pointer ${
                 tab === 'create'
-                  ? 'bg-gradient-to-b from-[#34D399] to-[#10B981] text-[#041A10] shadow-[0_2px_0_#064e3b]'
+                  ? 'bg-gradient-to-b from-[#3EE6A5] to-[#059669] text-[#FFFDF7] comic-stroke-sm shadow-[0_2px_0_#064e3b]'
                   : 'text-slate-300 hover:text-white'
               }`}
             >
@@ -398,7 +398,7 @@ export default function RoomModal({
                 <span>How to Play with Friends:</span>
               </div>
               <p className="text-slate-400">
-                1. Your friend clicks <strong>Play with Friends</strong> or <strong>Create Room</strong> and shares their 6-letter code.
+                1. Your friend clicks <strong>Create Friend Room</strong> and shares their 6-letter code.
               </p>
               <p className="text-slate-400">
                 2. Enter or paste the code above and click <strong>Join Friend’s Battle</strong>.
@@ -450,10 +450,16 @@ export default function RoomModal({
               type="button"
               onClick={handleCreate}
               disabled={busy}
-              className="cartoon-btn w-full h-12 rounded-2xl bg-gradient-to-b from-[#34D399] via-[#10B981] to-[#059669] disabled:opacity-60 text-[#041A10] font-display font-black text-sm sm:text-base flex items-center justify-center gap-2 cursor-pointer comic-stroke-sm shadow-[0_3px_0_#064e3b]"
+              className="cartoon-btn arcade-room-btn w-full h-12 rounded-2xl disabled:opacity-60 flex items-center justify-center gap-2 cursor-pointer"
             >
-              {busy ? <Loader2 className="w-5 h-5 animate-spin" /> : <PlusCircle className="w-5 h-5" />}
-              <span>{busy ? statusText || 'Creating Room...' : 'Create Friend Room & Play'}</span>
+              {busy ? (
+                <Loader2 className="relative z-10 w-5 h-5 animate-spin text-[#FFFDF7]" />
+              ) : (
+                <PlusCircle className="relative z-10 w-5 h-5 text-[#D1FAE5] drop-shadow-[0_1.5px_0_#05160E]" />
+              )}
+              <span className="relative z-10 arcade-room-text text-sm sm:text-base tracking-wide">
+                {busy ? statusText || 'Creating Room...' : 'Create Friend Room & Play'}
+              </span>
             </button>
           </div>
         )}
@@ -507,6 +513,45 @@ export default function RoomModal({
                 ))}
               </div>
             )}
+          </div>
+        )}
+
+        {!liveRoom && (
+          <div className="cartoon-card rounded-2xl p-3 space-y-2 border border-sky-500/30 bg-[#0E1726]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-black uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
+                <Link2 className="w-3.5 h-3.5" />
+                Share Game Link
+              </span>
+              {copiedWhat === 'game' && (
+                <span className="text-[11px] font-black text-[#34D399] flex items-center gap-1">
+                  <Check className="w-3.5 h-3.5" />
+                  Copied!
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <div className="cartoon-well flex-1 min-w-0 rounded-xl px-2.5 py-2 text-[11px] font-mono-num text-sky-200 truncate select-all">
+                {SHARE_BASE_URL}
+              </div>
+              <button
+                type="button"
+                onClick={() => copyText(SHARE_BASE_URL, 'game')}
+                className="cartoon-btn-sm h-9 px-3 rounded-xl bg-[#283755] hover:bg-[#34466E] text-[#FFFDF7] text-xs font-bold flex items-center gap-1 cursor-pointer shrink-0"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>Copy</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleNativeShare}
+                aria-label="Share Game Link"
+                className="cartoon-btn-sm h-9 px-3 rounded-xl bg-gradient-to-b from-[#34D399] to-[#10B981] text-[#052014] text-xs font-black flex items-center gap-1 cursor-pointer shrink-0"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span>Share</span>
+              </button>
+            </div>
           </div>
         )}
 

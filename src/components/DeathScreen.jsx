@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Clock, Crosshair, Crown, Flame, LogOut, Play, Skull, Trophy, Zap } from 'lucide-react';
+import { Check, Clock, Crosshair, Crown, Flame, LogOut, Play, Share2, Skull, Trophy, Zap } from 'lucide-react';
 import { GoldCoinIcon } from './CoinUI.jsx';
 import { CHARACTERS } from '../data/gameConfig.js';
 import { getCharacterFacePreviewUrl } from '../systems/CartoonArt.js';
@@ -20,11 +20,13 @@ export default function DeathScreen({
   adNotice = '',
   onAutoRespawn,
   onPlayAgain,
+  onShareGame,
   onLeaveArena,
   gamepadConnected = false,
 }) {
   const autoRespawnSec = Math.max(1, RESPAWN_TUNING.AUTO_RESPAWN_COUNTDOWN_SEC || 3);
   const [secondsLeft, setSecondsLeft] = useState(autoRespawnSec);
+  const [shareCopied, setShareCopied] = useState(false);
   const respawnFiredRef = useRef(false);
   const onAutoRespawnRef = useRef(onAutoRespawn);
   onAutoRespawnRef.current = onAutoRespawn;
@@ -273,20 +275,38 @@ export default function DeathScreen({
                   <button
                     type="button"
                     onClick={onPlayAgain}
-                    className="cartoon-btn w-full h-12 [@media(max-height:560px)]:h-11 rounded-2xl bg-gradient-to-b from-[#FF8E2B] to-[#EA580C] text-[#FFFDF7] font-display font-bold text-base flex items-center justify-center gap-2 cursor-pointer comic-stroke-sm"
+                    className="cartoon-btn arcade-play-btn w-full h-12 [@media(max-height:560px)]:h-11 rounded-2xl flex items-center justify-center gap-2 cursor-pointer"
                   >
-                    <Play className="w-5 h-5 fill-current shrink-0" />
-                    <span>Play New Match</span>
+                    <Play className="relative z-10 w-5 h-5 fill-[#FEF08A] text-[#1A0B02] stroke-[2.2] drop-shadow-[0_1.5px_0_#090D16] shrink-0" />
+                    <span className="relative z-10 arcade-play-text text-base sm:text-lg leading-none">
+                      Play New Match
+                    </span>
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={onLeaveArena}
-                  className="cartoon-btn-sm w-full h-11 [@media(max-height:560px)]:h-10 rounded-2xl bg-[#253352] hover:bg-[#31446D] text-slate-200 hover:text-white font-display font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <LogOut className="w-4 h-4 shrink-0 text-rose-400" />
-                  <span>Leave Arena</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={onLeaveArena}
+                    className="cartoon-btn-sm flex-1 h-11 [@media(max-height:560px)]:h-10 rounded-2xl bg-[#253352] hover:bg-[#31446D] text-slate-200 hover:text-white font-display font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <LogOut className="w-4 h-4 shrink-0 text-rose-400" />
+                    <span>Leave Arena</span>
+                  </button>
+                  {onShareGame && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await onShareGame();
+                        setShareCopied(true);
+                        setTimeout(() => setShareCopied(false), 2000);
+                      }}
+                      className="cartoon-btn-sm px-4 h-11 [@media(max-height:560px)]:h-10 rounded-2xl bg-gradient-to-b from-[#34D399] to-[#10B981] text-[#052014] font-display font-bold text-sm flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                    >
+                      {shareCopied ? <Check className="w-4 h-4 shrink-0" /> : <Share2 className="w-4 h-4 shrink-0" />}
+                      <span>{shareCopied ? 'Copied!' : 'Share'}</span>
+                    </button>
+                  )}
+                </div>
               </div>
             ) : (
               <div className="flex flex-col gap-2">
@@ -333,14 +353,30 @@ export default function DeathScreen({
                   </div>
                 )}
 
-                <button
-                  type="button"
-                  onClick={onLeaveArena}
-                  className="cartoon-btn-sm w-full h-10 [@media(max-height:560px)]:h-9 rounded-2xl bg-[#253352] hover:bg-[#31446D] text-slate-200 hover:text-white font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 cursor-pointer"
-                >
-                  <LogOut className="w-4 h-4 shrink-0 text-rose-400" />
-                  <span>Leave Arena</span>
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={onLeaveArena}
+                    className="cartoon-btn-sm flex-1 h-10 [@media(max-height:560px)]:h-9 rounded-2xl bg-[#253352] hover:bg-[#31446D] text-slate-200 hover:text-white font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <LogOut className="w-4 h-4 shrink-0 text-rose-400" />
+                    <span>Leave Arena</span>
+                  </button>
+                  {onShareGame && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await onShareGame();
+                        setShareCopied(true);
+                        setTimeout(() => setShareCopied(false), 2000);
+                      }}
+                      className="cartoon-btn-sm px-3.5 h-10 [@media(max-height:560px)]:h-9 rounded-2xl bg-gradient-to-b from-[#34D399] to-[#10B981] text-[#052014] font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                    >
+                      {shareCopied ? <Check className="w-4 h-4 shrink-0" /> : <Share2 className="w-4 h-4 shrink-0" />}
+                      <span>{shareCopied ? 'Copied!' : 'Share'}</span>
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>

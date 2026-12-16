@@ -30,13 +30,15 @@ export function parseInviteInput(input) {
   const text = String(input || '').trim();
   if (!text) return null;
 
-  // Try parsing as full URL or query string first
-  if (text.includes('?') || /^https?:\/\//i.test(text) || text.includes('room=')) {
+  // Try parsing as full URL, domain-only link, or query string first
+  if (text.includes('?') || /^https?:\/\//i.test(text) || /itch\.io|web\.app|firebaseapp\.com/i.test(text) || text.includes('room=')) {
     try {
       const normalized = /^https?:\/\//i.test(text)
         ? text
         : text.startsWith('?')
         ? `${SHARE_BASE_URL}${text}`
+        : /^[a-z0-9.-]+\.[a-z]{2,}(\/|\?|$)/i.test(text)
+        ? `https://${text}`
         : `${SHARE_BASE_URL}?${text}`;
       const u = new URL(normalized);
       const room = normalizeRoomCode(
@@ -225,8 +227,9 @@ export async function copyTextToClipboard(text) {
   return false;
 }
 
-export async function shareOrCopyInviteLink({ roomCode, mapId, title = 'Join my BladeFight Match!' }) {
-  const url = buildShareLink(roomCode, mapId);
+export async function shareOrCopyInviteLink({ roomCode, mapId, title = 'Blade Fight.io — Endless Survival' } = {}) {
+  const code = normalizeRoomCode(roomCode);
+  const url = code ? buildShareLink(code, mapId) : SHARE_BASE_URL;
   const copied = await copyTextToClipboard(url);
   const isMobile =
     typeof navigator !== 'undefined' &&
@@ -236,7 +239,9 @@ export async function shareOrCopyInviteLink({ roomCode, mapId, title = 'Join my 
     try {
       await navigator.share({
         title,
-        text: `Battle me in BladeFight! Room ${normalizeRoomCode(roomCode)}`,
+        text: code
+          ? `Battle me in BladeFight! Room ${code}`
+          : `Play Blade Fight.io with me!`,
         url,
       });
       return { url, shared: true, copied };

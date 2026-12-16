@@ -11,6 +11,7 @@ import {
   Pause,
   Pencil,
   Play,
+  Share2,
   Shield,
   Skull,
   Sparkles,
@@ -208,6 +209,7 @@ export default function InGameHUD({
   muted,
   canInvite,
   onCopyInvite,
+  onShareGame,
   onOpenRoomModal,
   onBoostChange,
   onTogglePause,
@@ -247,11 +249,13 @@ export default function InGameHUD({
   const playerDisplayName = String(profile?.username || hud?.playerName || 'Warrior').trim() || 'Warrior';
   const [pauseNameDraft, setPauseNameDraft] = useState(playerDisplayName);
   const [pauseNameSaved, setPauseNameSaved] = useState(false);
+  const [pauseShareCopied, setPauseShareCopied] = useState(false);
 
   useEffect(() => {
     if (paused) {
       setPauseNameDraft(playerDisplayName);
       setPauseNameSaved(false);
+      setPauseShareCopied(false);
     }
   }, [paused, playerDisplayName]);
 
@@ -834,6 +838,20 @@ export default function InGameHUD({
                 <UserPlus className="w-4 h-4 text-[#34D399]" />
                 {hud?.roomCode ? `Room Code: ${hud.roomCode}` : 'Room & Invite'}
               </button>
+              {onShareGame && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await onShareGame();
+                    setPauseShareCopied(true);
+                    setTimeout(() => setPauseShareCopied(false), 2000);
+                  }}
+                  className="cartoon-btn-sm w-full h-11 [@media(max-height:520px)]:h-9 rounded-2xl bg-gradient-to-b from-[#34D399] to-[#10B981] text-[#052014] font-display font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  {pauseShareCopied ? <Check className="w-4 h-4" /> : <Share2 className="w-4 h-4" />}
+                  {pauseShareCopied ? 'Link Copied!' : 'Share Game Link'}
+                </button>
+              )}
               <button
                 onClick={onToggleMute}
                 className="cartoon-btn-sm w-full h-11 [@media(max-height:520px)]:h-9 rounded-2xl bg-[#253352] hover:bg-[#31446D] text-[#FFFDF7] font-display font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
