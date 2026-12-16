@@ -1,6 +1,6 @@
 import { ARENA_MAPS } from '../data/gameConfig.js';
 
-export const SHARE_BASE_URL = 'https://rakeshbhardwaj.itch.io/bladefight';
+export const SHARE_BASE_URL = 'https://gamezonedabhra.itch.io/bladefight';
 const VALID_MAP_IDS = new Set(ARENA_MAPS.map((m) => m.id));
 
 export function normalizeRoomCode(raw) {

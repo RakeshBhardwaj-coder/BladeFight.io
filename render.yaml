@@ -12,4 +12,4 @@ services:
       - key: NODE_ENV
         value: production
       - key: COLYSEUS_ALLOWED_ORIGINS
-        value: https://rakeshbhardwaj.itch.io,https://html-classic.itch.zone,https://playbladefight.web.app,https://playbladefight.firebaseapp.com,http://localhost:3000
+        value: https://gamezonedabhra.itch.io,https://html-classic.itch.zone,https://playbladefight.web.app,https://playbladefight.firebaseapp.com,http://localhost:3000
