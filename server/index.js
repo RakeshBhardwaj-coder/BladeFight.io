@@ -22,7 +22,7 @@ function buildAllowedOriginChecker() {
     .filter(Boolean);
 
   const exactSet = new Set([
-    'https://gamezonedabhra.itch.io',
+    'https://rakeshbhardwaj.itch.io',
     'https://html-classic.itch.zone',
     'https://html.itch.zone',
     'https://playbladefight.web.app',
@@ -249,7 +249,7 @@ export async function startServer() {
       res.json({
         ok: true,
         service: 'BladeFight Colyseus v0.18 Server',
-        frontend: 'https://gamezonedabhra.itch.io/bladefight',
+        frontend: 'https://rakeshbhardwaj.itch.io/bladefight',
         health: '/health',
         rooms: '/api/rooms',
       });
