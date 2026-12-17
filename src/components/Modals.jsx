@@ -22,7 +22,6 @@ import {
   Swords,
   Trash2,
   Trophy,
-  Tv,
   Upload,
   Users,
   Volume2,
@@ -49,7 +48,7 @@ import { cacheCloudLeaderboard, getLeaderboardEntries } from '../data/LocalLeade
 import { computeLevelState, computePurchaseProgressionXp } from '../data/ProgressionSystem.js';
 import { subscribeLeaderboard } from '../firebase/playerSync.js';
 import { getCartoonArenaPreviewUrl, getCartoonSwordPreviewUrl } from '../systems/CartoonArt.js';
-import { CoinTreasuryBadge, GoldCoinIcon, GoldCoinStackIcon, WatchAdIcon } from './CoinUI.jsx';
+import { CoinTreasuryBadge, GoldCoinIcon } from './CoinUI.jsx';
 
 const ICON_MAP = {
   Award,
@@ -146,9 +145,7 @@ function SwordSpritePreview({ skin, className = 'w-14 h-20' }) {
   );
 }
 
-export function CharactersModal({ profile, hasAdblock = false, adNotice = '', onSelectChar, onUnlockCharWithCoins, onUnlockCharWithAd, onClose }) {
-  const adProgress = profile.adProgress || {};
-
+export function CharactersModal({ profile, onSelectChar, onUnlockCharWithCoins, onClose }) {
   return (
     <ModalFrame
       title="Warriors"
@@ -156,19 +153,11 @@ export function CharactersModal({ profile, hasAdblock = false, adNotice = '', on
       headerRight={<BalanceBadges coins={profile.coins} />}
       onClose={onClose}
     >
-      {(hasAdblock || adNotice) && (
-        <div className="cartoon-card !bg-[#4A3012] mb-3 px-3 py-2 rounded-2xl text-xs font-bold text-amber-200 flex items-center gap-2">
-          <Tv className="w-4 h-4 shrink-0" />
-          <span>{hasAdblock ? 'AdBlocker ON' : adNotice}</span>
-        </div>
-      )}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
         {CHARACTERS.map((char) => {
           const unlocked = profile.unlockedCharacters.includes(char.id);
           const selected = profile.selectedCharacter === char.id;
           const colorHex = `#${char.primaryColor.toString(16).padStart(6, '0')}`;
-          const adsNeeded = Math.max(1, char.unlockAds || 1);
-          const adsWatched = Number(adProgress[`char_${char.id}`] || 0);
           const dmgPct = Math.round(char.bonuses.damageMult * 100);
           const critPct = Math.round(char.bonuses.critChance * 100);
 
@@ -240,28 +229,16 @@ export function CharactersModal({ profile, hasAdblock = false, adNotice = '', on
                   <span>{selected ? 'Equipped' : 'Equip'}</span>
                 </button>
               ) : (
-                <div className="flex gap-1.5">
-                  {char.unlockCoins > 0 && (
-                    <button
-                      onClick={() => onUnlockCharWithCoins(char)}
-                      disabled={profile.coins < char.unlockCoins}
-                      className="cartoon-btn-sm flex-1 py-2 px-2 rounded-xl bg-gradient-to-b from-[#FFD426] to-[#F59E0B] text-[#2E1900] text-xs font-mono-num font-black disabled:opacity-40 cursor-pointer flex items-center justify-center gap-1.5"
-                    >
-                      <GoldCoinIcon className="w-4 h-4" />
-                      <span>{formatCoins(char.unlockCoins)}</span>
-                    </button>
-                  )}
-                  {char.unlockAds > 0 && (
-                    <button
-                      onClick={() => onUnlockCharWithAd(char)}
-                      disabled={hasAdblock}
-                      className="cartoon-btn-sm flex-1 py-2 px-2 rounded-xl bg-gradient-to-b from-[#38BDF8] to-[#0284C7] text-[#FFFDF7] text-xs font-bold disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center gap-1"
-                    >
-                      <Tv className="w-3.5 h-3.5 shrink-0" />
-                      <span>{hasAdblock ? 'Off' : adsNeeded > 1 ? `${adsWatched}/${adsNeeded}` : 'Ad'}</span>
-                    </button>
-                  )}
-                </div>
+                char.unlockCoins > 0 && (
+                  <button
+                    onClick={() => onUnlockCharWithCoins(char)}
+                    disabled={profile.coins < char.unlockCoins}
+                    className="cartoon-btn-sm w-full py-2 px-2 rounded-xl bg-gradient-to-b from-[#FFD426] to-[#F59E0B] text-[#2E1900] text-xs font-mono-num font-black disabled:opacity-40 cursor-pointer flex items-center justify-center gap-1.5"
+                  >
+                    <GoldCoinIcon className="w-4 h-4" />
+                    <span>{formatCoins(char.unlockCoins)}</span>
+                  </button>
+                )
               )}
             </div>
           );
@@ -273,16 +250,12 @@ export function CharactersModal({ profile, hasAdblock = false, adNotice = '', on
 
 export function ArenasModal({
   profile,
-  hasAdblock = false,
-  adNotice = '',
   onSelectMap,
   onUnlockMapWithCoins,
-  onUnlockMapWithAd,
   onClose,
 }) {
   const unlockedMaps = profile.unlockedMaps || ['deep_moss'];
   const selectedMap = profile.selectedMap || 'deep_moss';
-  const adProgress = profile.adProgress || {};
 
   return (
     <ModalFrame
@@ -291,18 +264,10 @@ export function ArenasModal({
       headerRight={<BalanceBadges coins={profile.coins} />}
       onClose={onClose}
     >
-      {(hasAdblock || adNotice) && (
-        <div className="cartoon-card !bg-[#4A3012] mb-3 px-3 py-2 rounded-2xl text-xs font-bold text-amber-200 flex items-center gap-2">
-          <Tv className="w-4 h-4 shrink-0" />
-          <span>{hasAdblock ? 'AdBlocker ON' : adNotice}</span>
-        </div>
-      )}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         {ARENA_MAPS.map((map) => {
           const unlocked = unlockedMaps.includes(map.id) || map.unlockType === 'free';
           const selected = selectedMap === map.id;
-          const adsNeeded = Math.max(1, map.unlockAds || 1);
-          const adsWatched = Number(adProgress[`map_${map.id}`] || 0);
           const previewUrl = getCartoonArenaPreviewUrl(map.id);
 
           return (
@@ -353,33 +318,20 @@ export function ArenasModal({
                     <span>{selected ? 'Equipped' : 'Equip'}</span>
                   </button>
                 ) : (
-                  <div className="flex flex-col gap-1.5">
-                    {map.unlockCoins > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => onUnlockMapWithCoins(map)}
-                        disabled={profile.coins < map.unlockCoins}
-                        className="cartoon-btn-sm w-full py-2 px-2.5 rounded-xl bg-gradient-to-b from-[#FFD426] to-[#F59E0B] text-[#2E1900] text-xs font-mono-num font-black disabled:opacity-40 cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap"
-                      >
-                        <GoldCoinIcon className="w-4 h-4" />
-                        <span>{formatCoins(map.unlockCoins)}</span>
-                        <span className="text-[10px] font-extrabold opacity-80">
-                          +{computePurchaseProgressionXp(map.unlockCoins)} XP
-                        </span>
-                      </button>
-                    )}
-                    {map.unlockAds > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => onUnlockMapWithAd(map)}
-                        disabled={hasAdblock}
-                        className="cartoon-btn-sm w-full py-2 px-2.5 rounded-xl bg-gradient-to-b from-[#38BDF8] to-[#0284C7] text-[#FFFDF7] text-xs font-bold disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap"
-                      >
-                        <Tv className="w-3.5 h-3.5 shrink-0" />
-                        <span>{hasAdblock ? 'Off' : adsNeeded > 1 ? `Watch Ad (${adsWatched}/${adsNeeded})` : 'Watch Ad'}</span>
-                      </button>
-                    )}
-                  </div>
+                  map.unlockCoins > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onUnlockMapWithCoins(map)}
+                      disabled={profile.coins < map.unlockCoins}
+                      className="cartoon-btn-sm w-full py-2 px-2.5 rounded-xl bg-gradient-to-b from-[#FFD426] to-[#F59E0B] text-[#2E1900] text-xs font-mono-num font-black disabled:opacity-40 cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap"
+                    >
+                      <GoldCoinIcon className="w-4 h-4" />
+                      <span>{formatCoins(map.unlockCoins)}</span>
+                      <span className="text-[10px] font-extrabold opacity-80">
+                        +{computePurchaseProgressionXp(map.unlockCoins)} XP
+                      </span>
+                    </button>
+                  )
                 )}
               </div>
             </div>
@@ -392,16 +344,11 @@ export function ArenasModal({
 
 export function ArmoryAndTauntModal({
   profile,
-  hasAdblock = false,
-  adNotice = '',
   onSelectSkin,
   onUnlockSkinWithCoins,
-  onUnlockSkinWithAd,
   onOpenShop,
   onClose,
 }) {
-  const adProgress = profile.adProgress || {};
-
   return (
     <ModalFrame
       title="Swords"
@@ -409,18 +356,10 @@ export function ArmoryAndTauntModal({
       headerRight={<BalanceBadges coins={profile.coins} onClickCoins={onOpenShop} />}
       onClose={onClose}
     >
-      {(hasAdblock || adNotice) && (
-        <div className="cartoon-card !bg-[#4A3012] mb-3 px-3 py-2 rounded-2xl text-xs font-bold text-amber-200 flex items-center gap-2">
-          <WatchAdIcon className="w-5 h-5 shrink-0" />
-          <span>{hasAdblock ? 'AdBlocker ON' : adNotice}</span>
-        </div>
-      )}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
             {SWORD_SKINS.map((skin) => {
               const unlocked = profile.unlockedSkins.includes(skin.id);
               const selected = profile.selectedSkin === skin.id;
-              const adsNeeded = Math.max(1, skin.unlockAds || 1);
-              const adsWatched = Number(adProgress[`skin_${skin.id}`] || 0);
               const level = skin.tier || 1;
               const levelPct = Math.min(100, Math.round((level / 20) * 100));
               const powerPct = Math.round((skin.bonuses?.damageMult || 1) * 100);
@@ -478,34 +417,21 @@ export function ArmoryAndTauntModal({
                       <span>{selected ? 'Equipped' : 'Equip'}</span>
                     </button>
                   ) : (
-                    <div className="flex gap-1.5">
-                      {skin.unlockCoins > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => onUnlockSkinWithCoins(skin)}
-                          disabled={profile.coins < skin.unlockCoins}
-                          title={`Unlocks sword and grants +${computePurchaseProgressionXp(skin.unlockCoins)} Progression XP`}
-                          className="cartoon-btn-sm flex-1 py-1.5 px-2 rounded-xl bg-gradient-to-b from-[#FFD426] to-[#F59E0B] text-[#2E1900] text-xs font-mono-num font-black disabled:opacity-40 cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap"
-                        >
-                          <GoldCoinIcon className="w-4 h-4" />
-                          <span>{formatCoins(skin.unlockCoins)}</span>
-                          <span className="text-[9px] font-extrabold opacity-80">
-                            +{computePurchaseProgressionXp(skin.unlockCoins)}XP
-                          </span>
-                        </button>
-                      )}
-                      {skin.unlockAds > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => onUnlockSkinWithAd(skin)}
-                          disabled={hasAdblock}
-                          className="cartoon-btn-sm flex-1 py-1.5 px-2 rounded-xl bg-gradient-to-b from-[#38BDF8] to-[#0284C7] text-[#FFFDF7] text-xs font-bold disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap"
-                        >
-                          <WatchAdIcon className="w-4 h-4 shrink-0" />
-                          <span>{hasAdblock ? 'Off' : adsNeeded > 1 ? `${adsWatched}/${adsNeeded}` : 'Ad'}</span>
-                        </button>
-                      )}
-                    </div>
+                    skin.unlockCoins > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => onUnlockSkinWithCoins(skin)}
+                        disabled={profile.coins < skin.unlockCoins}
+                        title={`Unlocks sword and grants +${computePurchaseProgressionXp(skin.unlockCoins)} Progression XP`}
+                        className="cartoon-btn-sm w-full py-1.5 px-2 rounded-xl bg-gradient-to-b from-[#FFD426] to-[#F59E0B] text-[#2E1900] text-xs font-mono-num font-black disabled:opacity-40 cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap"
+                      >
+                        <GoldCoinIcon className="w-4 h-4" />
+                        <span>{formatCoins(skin.unlockCoins)}</span>
+                        <span className="text-[9px] font-extrabold opacity-80">
+                          +{computePurchaseProgressionXp(skin.unlockCoins)}XP
+                        </span>
+                      </button>
+                    )
                   )}
                 </div>
               );
@@ -524,62 +450,19 @@ const BOOST_ACCENTS = {
 
 export function ShopModal({
   profile,
-  hasAdblock = false,
-  adNotice = '',
-  onRewardCoins,
   onBuyUpgradeWithCoins,
-  onBuyUpgradeWithAd,
   onClose,
 }) {
   const upgrades = profile.shopUpgrades || {};
-  const adProgress = profile.adProgress || {};
 
   return (
     <ModalFrame
-      title="Coins & Power Boosts"
+      title="Power Boosts"
       icon={GoldCoinIcon}
       headerRight={<BalanceBadges coins={profile.coins} />}
       onClose={onClose}
       maxW="max-w-2xl"
     >
-      {(hasAdblock || adNotice) && (
-        <div className="cartoon-card !bg-[#4A3012] mb-4 px-3.5 py-2.5 rounded-2xl text-xs font-bold text-amber-200 flex items-center gap-2">
-          <Tv className="w-4 h-4 shrink-0" />
-          <span>{hasAdblock ? 'AdBlocker ON' : adNotice}</span>
-        </div>
-      )}
-
-      {/* Add Coins Option (opened from + on coin counter) */}
-      <div className="cartoon-card !bg-gradient-to-br !from-[#3B2E12] !to-[#251D0A] !border-[#101521] rounded-3xl p-4 sm:p-5 mb-5 flex flex-col sm:flex-row items-center justify-between gap-3.5">
-        <div className="flex items-center gap-3.5 min-w-0">
-          <div className="cartoon-well w-14 h-14 rounded-2xl flex items-center justify-center shrink-0">
-            <GoldCoinStackIcon className="w-11 h-11" />
-          </div>
-          <div className="min-w-0 text-center sm:text-left">
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#FFD426]/20 border border-[#FFD426]/50 text-[#FEF08A] text-[10px] font-black uppercase tracking-wider mb-1">
-              <span>Add Coins</span>
-            </div>
-            <div className="font-display font-bold text-xl sm:text-2xl text-[#FFFDF7] comic-stroke-sm">
-              +250 Free Coins
-            </div>
-            <p className="text-xs text-amber-100/80 font-bold">
-              Watch a short video to fill your coin stash
-            </p>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={onRewardCoins}
-          disabled={hasAdblock}
-          className="cartoon-btn w-full sm:w-auto px-5 h-12 rounded-2xl bg-gradient-to-b from-[#FFD426] via-[#FBBF24] to-[#F59E0B] text-[#2E1900] font-display font-bold text-sm sm:text-base disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center gap-2 shrink-0"
-        >
-          <WatchAdIcon className="w-5 h-5 shrink-0" />
-          <GoldCoinIcon className="w-5 h-5 shrink-0" />
-          <span>{hasAdblock ? 'AdBlocker ON' : 'Watch Ad & Earn 250 Coins'}</span>
-        </button>
-      </div>
-
       {/* Redesigned Cartoon Power Boosts */}
       <div>
         <div className="flex items-center justify-between gap-2 mb-3">
@@ -599,8 +482,6 @@ export function ShopModal({
             const lv = Math.min(upg.maxLevel, Number(upgrades[upg.id] || 0));
             const maxed = lv >= upg.maxLevel;
             const coinCost = maxed ? 0 : upg.coinCosts[lv];
-            const adsNeeded = maxed ? 0 : upg.adCosts[lv];
-            const adsWatched = Number(adProgress[`upg_${upg.id}`] || 0);
             const accent = BOOST_ACCENTS[upg.id] || BOOST_ACCENTS.forge;
 
             return (
@@ -642,37 +523,26 @@ export function ShopModal({
                   ))}
                 </div>
 
-                {/* Purchase / Watch Ad Action Row */}
+                {/* Purchase Action Row */}
                 {maxed ? (
                   <div className="cartoon-btn-sm w-full h-10 rounded-2xl bg-gradient-to-b from-[#34D399] to-[#10B981] text-[#072617] text-xs font-display font-bold flex items-center justify-center gap-1.5">
                     <Check className="w-4 h-4 stroke-[3]" />
                     <span>MAXED OUT</span>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => onBuyUpgradeWithCoins(upg)}
-                      disabled={profile.coins < coinCost}
-                      title={`Grants +${computePurchaseProgressionXp(coinCost)} Progression XP`}
-                      className="cartoon-btn-sm h-10 px-2 rounded-2xl bg-gradient-to-b from-[#FFD426] to-[#F59E0B] text-[#2E1900] text-xs font-mono-num font-black disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center gap-1 whitespace-nowrap"
-                    >
-                      <GoldCoinIcon className="w-4 h-4 shrink-0" />
-                      <span>{formatCoins(coinCost)}</span>
-                      <span className="text-[9px] font-extrabold opacity-80">
-                        +{computePurchaseProgressionXp(coinCost)}XP
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => onBuyUpgradeWithAd(upg)}
-                      disabled={hasAdblock}
-                      className="cartoon-btn-sm h-10 px-2.5 rounded-2xl bg-gradient-to-b from-[#38BDF8] to-[#0284C7] text-[#FFFDF7] text-xs font-display font-bold disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center gap-1.5"
-                    >
-                      <Tv className="w-3.5 h-3.5 shrink-0" />
-                      <span>{hasAdblock ? 'Off' : adsNeeded > 1 ? `Ad ${adsWatched}/${adsNeeded}` : 'Watch Ad'}</span>
-                    </button>
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onBuyUpgradeWithCoins(upg)}
+                    disabled={profile.coins < coinCost}
+                    title={`Grants +${computePurchaseProgressionXp(coinCost)} Progression XP`}
+                    className="cartoon-btn-sm w-full h-10 px-3 rounded-2xl bg-gradient-to-b from-[#FFD426] to-[#F59E0B] text-[#2E1900] text-xs font-mono-num font-black disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap"
+                  >
+                    <GoldCoinIcon className="w-4 h-4 shrink-0" />
+                    <span>{formatCoins(coinCost)}</span>
+                    <span className="text-[10px] font-extrabold opacity-80">
+                      +{computePurchaseProgressionXp(coinCost)} XP
+                    </span>
+                  </button>
                 )}
               </div>
             );

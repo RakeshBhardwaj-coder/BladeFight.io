@@ -4,7 +4,6 @@ import path from 'node:path';
 import express from 'express';
 import {
   PROGRESSION_ACHIEVEMENTS,
-  computeAdUnlockProgressionXp,
   computePurchaseProgressionXp,
   getCanonicalCatalogItem,
 } from '../../src/data/ProgressionSystem.js';
@@ -32,7 +31,6 @@ let cachedCerts = null;
 let certsExpiresAt = 0;
 
 const seenNonces = new Map(); // key: `${uid}:${txId}` -> expiresAt
-const adCoinHistory = new Map(); // key: uid -> { lastClaimAt, windowStart, count }
 const claimedAchievementsByUid = new Map(); // key: uid -> Set<achievementId>
 
 function pruneCaches(now = Date.now()) {
@@ -305,7 +303,7 @@ export function createProgressionRouter() {
     res.status(400).json({ error: 'Unsupported purchase kind' });
   });
 
-  // Validate rewarded ad coin payouts, ad unlocks, and achievement claims against duplicate requests
+  // Validate achievement claims against duplicate requests
   router.post('/validate-reward', (req, res) => {
     const uid = req.firebaseUser.uid;
     const body = req.body && typeof req.body === 'object' ? req.body : {};
@@ -317,89 +315,6 @@ export function createProgressionRouter() {
 
     const rewardType = String(body.rewardType || '');
     const now = Date.now();
-
-    if (rewardType === 'ad_coins_250') {
-      const hist = adCoinHistory.get(uid) || { lastClaimAt: 0, windowStart: now, count: 0 };
-      if (now - hist.lastClaimAt < 4000) {
-        res.status(429).json({ error: 'Reward cooldown active — wait a few seconds' });
-        return;
-      }
-      if (now - hist.windowStart > 3600 * 1000) {
-        hist.windowStart = now;
-        hist.count = 0;
-      }
-      if (hist.count >= 40) {
-        res.status(429).json({ error: 'Hourly rewarded ad limit reached' });
-        return;
-      }
-      if (!claimNonce(uid, txId)) {
-        res.status(409).json({ error: 'Duplicate coin reward blocked' });
-        return;
-      }
-
-      hist.lastClaimAt = now;
-      hist.count += 1;
-      adCoinHistory.set(uid, hist);
-
-      const receipt = {
-        verified: true,
-        txId,
-        uid,
-        type: 'ad_reward',
-        coinAmount: 250,
-        xpAwarded: 15,
-        itemKey: 'ad_coins_250',
-        description: 'Rewarded Video (+250 Coins)',
-        issuedAt: now,
-      };
-      receipt.signature = signReceipt(receipt);
-      res.json(receipt);
-      return;
-    }
-
-    if (rewardType === 'ad_unlock') {
-      const category = String(body.category || '');
-      if (!['skin', 'map', 'character', 'upgrade'].includes(category)) {
-        res.status(400).json({ error: 'Invalid ad unlock category' });
-        return;
-      }
-      const canonical = getCanonicalCatalogItem(category, body.itemId, body.currentUpgradeLevel);
-      if (!canonical) {
-        res.status(400).json({ error: 'Item not found' });
-        return;
-      }
-
-      const nextAdCount = Math.max(1, Math.floor(Number(body.nextAdCount) || 1));
-      const requiredAds = Math.max(1, canonical.adCost || 1);
-      const unlockedNow = nextAdCount >= requiredAds;
-
-      if (!claimNonce(uid, txId)) {
-        res.status(409).json({ error: 'Duplicate ad unlock claim blocked' });
-        return;
-      }
-
-      const xpAwarded = unlockedNow
-        ? computeAdUnlockProgressionXp(canonical.coinCost || 100)
-        : 10;
-
-      const receipt = {
-        verified: true,
-        txId,
-        uid,
-        type: 'ad_unlock',
-        coinAmount: 0,
-        unlockedNow,
-        xpAwarded,
-        itemKey: `${category}_${canonical.itemId}`.slice(0, 64),
-        description: unlockedNow
-          ? `Ad Unlocked ${canonical.name}`.slice(0, 96)
-          : `${canonical.name} Ad Progress (${nextAdCount}/${requiredAds})`.slice(0, 96),
-        issuedAt: now,
-      };
-      receipt.signature = signReceipt(receipt);
-      res.json(receipt);
-      return;
-    }
 
     if (rewardType === 'achievement') {
       const achId = String(body.achievementId || '');

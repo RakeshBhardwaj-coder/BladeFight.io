@@ -226,7 +226,6 @@ export function getFaceUnlockMeta(faceIndex) {
     index: idx,
     isFree: unlockCoins === 0,
     unlockCoins,
-    unlockAds: unlockCoins === 0 ? 0 : 1,
   };
 }
 
@@ -237,7 +236,6 @@ export function getEyeUnlockMeta(eyeIndex) {
     index: idx,
     isFree: unlockCoins === 0,
     unlockCoins,
-    unlockAds: unlockCoins === 0 ? 0 : 1,
   };
 }
 
@@ -248,7 +246,6 @@ export function getEmojiUnlockMeta(emojiIndex) {
     index: idx,
     isFree: unlockCoins === 0,
     unlockCoins,
-    unlockAds: unlockCoins === 0 ? 0 : 1,
   };
 }
 

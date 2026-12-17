@@ -17,7 +17,6 @@ export default function DeathScreen({
   bestScore,
   deathCount = 1,
   autoRespawnPaused = false,
-  adNotice = '',
   onAutoRespawn,
   onPlayAgain,
   onShareGame,
@@ -253,12 +252,6 @@ export default function DeathScreen({
                     <span className="truncate">{deathData.activeHookLabel}</span>
                   </div>
                 )}
-              </div>
-            )}
-
-            {adNotice && !isMatchEnd && !respawnLocked && (
-              <div className="cartoon-card !bg-[#4A3012] px-3 py-1.5 rounded-xl text-[11px] font-bold text-amber-200">
-                {adNotice}
               </div>
             )}
 

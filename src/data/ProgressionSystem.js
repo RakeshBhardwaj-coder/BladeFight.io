@@ -83,14 +83,6 @@ export function computePurchaseProgressionXp(coinValue = 0) {
   return Math.max(20, Math.round(cost * 0.45 + Math.sqrt(cost) * 1.8));
 }
 
-/**
- * Ad-unlocked items also grow the player's collection level cleanly.
- */
-export function computeAdUnlockProgressionXp(equivalentCoinCost = 100) {
-  const cost = Math.max(50, Math.floor(Number(equivalentCoinCost) || 100));
-  return Math.max(25, Math.round(cost * 0.3));
-}
-
 export function computeCollectionBreakdown(profile = {}) {
   const customizationCoins = calculateTotalCustomizationValue(profile);
 
@@ -185,17 +177,17 @@ export function getCanonicalCatalogItem(category, itemId, currentUpgradeLevel = 
   if (category === 'skin') {
     const skin = SWORD_SKINS.find((s) => s.id === itemId);
     if (!skin) return null;
-    return { category, itemId: skin.id, name: skin.name, coinCost: skin.unlockCoins || 0, adCost: skin.unlockAds || 1, xpReward: computePurchaseProgressionXp(skin.unlockCoins || 0) };
+    return { category, itemId: skin.id, name: skin.name, coinCost: skin.unlockCoins || 0, xpReward: computePurchaseProgressionXp(skin.unlockCoins || 0) };
   }
   if (category === 'map') {
     const map = ARENA_MAPS.find((m) => m.id === itemId);
     if (!map) return null;
-    return { category, itemId: map.id, name: map.name, coinCost: map.unlockCoins || 0, adCost: map.unlockAds || 1, xpReward: computePurchaseProgressionXp(map.unlockCoins || 0) };
+    return { category, itemId: map.id, name: map.name, coinCost: map.unlockCoins || 0, xpReward: computePurchaseProgressionXp(map.unlockCoins || 0) };
   }
   if (category === 'character') {
     const ch = CHARACTERS.find((c) => c.id === itemId);
     if (!ch) return null;
-    return { category, itemId: ch.id, name: ch.name, coinCost: ch.unlockCoins || 0, adCost: ch.unlockAds || 1, xpReward: computePurchaseProgressionXp(ch.unlockCoins || 0) };
+    return { category, itemId: ch.id, name: ch.name, coinCost: ch.unlockCoins || 0, xpReward: computePurchaseProgressionXp(ch.unlockCoins || 0) };
   }
   if (category === 'taunt') {
     const tauntObj = TAUNT_OPTIONS.find((t) => t.id === itemId);
@@ -208,7 +200,7 @@ export function getCanonicalCatalogItem(category, itemId, currentUpgradeLevel = 
     const lv = Math.max(0, Math.floor(Number(currentUpgradeLevel) || 0));
     if (lv >= upg.maxLevel) return null;
     const price = upg.coinCosts[lv] || 0;
-    return { category, itemId: upg.id, name: `${upg.name} Lv.${lv + 1}`, nextLevel: lv + 1, coinCost: price, adCost: upg.adCosts[lv] || 1, xpReward: computePurchaseProgressionXp(price) };
+    return { category, itemId: upg.id, name: `${upg.name} Lv.${lv + 1}`, nextLevel: lv + 1, coinCost: price, xpReward: computePurchaseProgressionXp(price) };
   }
   return null;
 }

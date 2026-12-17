@@ -10,11 +10,10 @@ import {
   ShoppingBag,
   Shuffle,
   Smile,
-  Tv,
   User,
   X,
 } from 'lucide-react';
-import { CoinTreasuryBadge, GoldCoinIcon, WatchAdIcon } from './CoinUI.jsx';
+import { CoinTreasuryBadge, GoldCoinIcon } from './CoinUI.jsx';
 import { computePurchaseProgressionXp } from '../data/ProgressionSystem.js';
 import { TAUNT_OPTIONS } from '../data/gameConfig.js';
 import {
@@ -39,11 +38,8 @@ import {
 
 export default function FaceCustomizerModal({
   profile,
-  hasAdblock = false,
-  adNotice = '',
   onLivePreviewChange,
   onPurchaseCustomization,
-  onWatchAdForCoins,
   onSaveCustomFace,
   onSaveTaunt,
   onPurchaseTaunt,
@@ -254,13 +250,6 @@ export default function FaceCustomizerModal({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto custom-scroll p-3.5 sm:p-4 md:p-5 [@media(max-height:660px)]:p-3.5">
-          {(hasAdblock || adNotice) && (
-            <div className="cartoon-card !bg-[#4A3012] mb-3 px-3 py-2 rounded-2xl text-xs text-amber-200 font-bold flex items-center gap-2">
-              <Tv className="w-4 h-4 shrink-0" />
-              <span>{hasAdblock ? 'AdBlocker ON' : adNotice}</span>
-            </div>
-          )}
-
           <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 sm:gap-4 md:gap-5">
             {/* Left Column: Preview, Shuffle, Swatches, Eye Size, Total Checkout / Equip */}
             <div className="md:col-span-5 flex flex-col gap-3">
@@ -292,28 +281,16 @@ export default function FaceCustomizerModal({
                   )}
                 </div>
 
-                {/* Randomize Preview + Watch Ad & Earn 250 Coins */}
-                <div className="w-full flex flex-col gap-2">
-                  <button
-                    type="button"
-                    onClick={handleShufflePreview}
-                    disabled={loading}
-                    className="cartoon-btn-sm w-full py-2 px-3 rounded-2xl bg-[#34466E] hover:bg-[#415787] text-[#FFFDF7] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <Shuffle className="w-3.5 h-3.5" />
-                    <span>Random</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onWatchAdForCoins}
-                    disabled={hasAdblock || loading}
-                    className="cartoon-btn-sm w-full py-2 px-3 rounded-2xl bg-gradient-to-b from-[#38BDF8] to-[#0284C7] disabled:opacity-40 disabled:cursor-not-allowed text-[#FFFDF7] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <WatchAdIcon className="w-4 h-4 shrink-0" />
-                    <GoldCoinIcon className="w-4 h-4 shrink-0" />
-                    <span>{hasAdblock ? 'AdBlocker ON' : 'Watch Ad & Earn 250 Coins'}</span>
-                  </button>
-                </div>
+                {/* Randomize Preview */}
+                <button
+                  type="button"
+                  onClick={handleShufflePreview}
+                  disabled={loading}
+                  className="cartoon-btn-sm w-full py-2 px-3 rounded-2xl bg-[#34466E] hover:bg-[#415787] text-[#FFFDF7] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Shuffle className="w-3.5 h-3.5" />
+                  <span>Random</span>
+                </button>
               </div>
 
               {/* Pure Circular Color Swatches */}

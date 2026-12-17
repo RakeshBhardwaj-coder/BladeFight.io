@@ -17,7 +17,7 @@ import {
 import { soundEngine } from './audio/SoundEngine.js';
 import AccountModal from './components/AccountModal.jsx';
 import BladeFightLogo from './components/BladeFightLogo.jsx';
-import { CoinTreasuryBadge, GoldCoinIcon, WatchAdIcon } from './components/CoinUI.jsx';
+import { CoinTreasuryBadge } from './components/CoinUI.jsx';
 import DeathScreen from './components/DeathScreen.jsx';
 import FaceCustomizerModal from './components/FaceCustomizerModal.jsx';
 import GameCanvas from './components/GameCanvas.jsx';
@@ -45,7 +45,6 @@ import { trackGameEvent } from './firebase/config.js';
 import {
   executeVerifiedMatchSubmission,
   executeVerifiedPurchase,
-  executeVerifiedRewardClaim,
   initFirebaseAuthSession,
   loadAndMergeCloudProfile,
   scheduleCloudProfileSync,
@@ -116,7 +115,6 @@ export default function App() {
   const [killFeed, setKillFeed] = useState([]);
   const [killConfirm, setKillConfirm] = useState(null);
   const [banner, setBanner] = useState('');
-  const [adNotice, setAdNotice] = useState('');
   const [inviteToast, setInviteToast] = useState('');
   const [expiredInviteMap, setExpiredInviteMap] = useState(null);
   const [matchDeathCount, setMatchDeathCount] = useState(0);
@@ -942,14 +940,6 @@ export default function App() {
     startLocalOnlineFallback(chosenMap, playerName);
   };
 
-  // Direct bonus reward claim (no external ad SDK required)
-  const triggerRewardedAd = (_label, onSuccess, successBanner = 'Reward Claimed!') => {
-    setAdNotice('');
-    Promise.resolve(onSuccess?.()).then(() => {
-      if (successBanner) handleBanner(successBanner);
-    });
-  };
-
   const handleTogglePause = useCallback(() => {
     soundEngine.play('click');
     boostRef.current = false;
@@ -1030,7 +1020,6 @@ export default function App() {
     setDeathData(null);
     setPaused(false);
     setKillConfirm(null);
-    setAdNotice('');
     setMatchDeathCount(0);
     setScreen('menu');
   };
@@ -1155,7 +1144,6 @@ export default function App() {
     sceneRef.current?.resetControls?.();
     clearDeathDelay();
     setDeathData(null);
-    setAdNotice('');
     setRespawnCountdown(null);
     soundEngine.play('levelUp');
 
@@ -1179,24 +1167,6 @@ export default function App() {
     setSelectedMap(randomMap);
     startLocalOnlineFallback(randomMap);
   }, [clearDeathDelay, isMultiplayer, startLocalOnlineFallback]);
-
-  const handleDeathOptionalAd = () => {
-    soundEngine.play('click');
-    triggerRewardedAd(
-      '+250 Bonus Coins',
-      async () => {
-        const res = await executeVerifiedRewardClaim({
-          profile: profileRef.current,
-          rewardType: 'ad_coins_250',
-        });
-        if (applyProgressionOutcome(res, '+250 Bonus Coins!')) {
-          soundEngine.play('coin');
-        }
-        await executeAutoRespawn();
-      },
-      '+250 Coins Added!'
-    );
-  };
 
   // Gamepad connection status + full controller support across Menu, In-Game Perks/Pause, and Death Screen
   const gpStateRef = useRef({});
@@ -1320,23 +1290,6 @@ export default function App() {
               customFacePreview,
               Boolean(profile.customFace?.enabled && customFacePreview)
             );
-            const handleClaimAdCoins = () => {
-              soundEngine.unlock();
-              soundEngine.play('click');
-              triggerRewardedAd(
-                '+250 Free Coins',
-                async () => {
-                  const res = await executeVerifiedRewardClaim({
-                    profile: profileRef.current,
-                    rewardType: 'ad_coins_250',
-                  });
-                  if (applyProgressionOutcome(res, '+250 Coins & +15 XP!')) {
-                    soundEngine.play('coin');
-                  }
-                },
-                ''
-              );
-            };
 
             return (
               <>
@@ -1457,8 +1410,8 @@ export default function App() {
 
                   {/* Bottom 2-Column Mobile Landscape Arcade Dock (Everything Above the Fold!) */}
                   <div className="cartoon-panel w-full max-w-3xl mx-auto rounded-2xl p-2 grid grid-cols-[1fr_1.35fr] gap-2 items-stretch shrink-0 pointer-events-auto">
-                    {/* Left Column: Face / Arena / Sword + Compact Bonus Coins */}
-                    <div className="flex flex-col justify-between gap-1.5">
+                    {/* Left Column: Face / Arena / Sword */}
+                    <div className="flex flex-col justify-stretch">
                       <div className="grid grid-cols-3 gap-1.5 flex-1">
                         <button
                           type="button"
@@ -1518,15 +1471,6 @@ export default function App() {
                           <span className="text-[10px] font-bold text-[#FFFDF7] leading-none">Sword</span>
                         </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={handleClaimAdCoins}
-                        className="cartoon-btn-sm w-full h-9 px-2 rounded-xl bg-gradient-to-b from-[#FFD426] via-[#FBBF24] to-[#F59E0B] text-[#2E1900] font-display text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
-                      >
-                        <WatchAdIcon className="w-4 h-4 shrink-0" />
-                        <GoldCoinIcon className="w-4 h-4 shrink-0" />
-                        <span>+250 Free Coins</span>
-                      </button>
                     </div>
 
                     {/* Right Column: Name + Prominent PLAY! Button + Friends / Join Code */}
@@ -1993,23 +1937,6 @@ export default function App() {
                           )}
                         </div>
                       )}
-
-                      {adNotice && !activeModal && (
-                        <div className="cartoon-card text-xs font-extrabold text-amber-200 !bg-[#4A3012] px-3 py-1.5 rounded-xl text-center">
-                          {adNotice}
-                        </div>
-                      )}
-
-                      {/* Bottom Bonus Coins Button */}
-                      <button
-                        type="button"
-                        onClick={handleClaimAdCoins}
-                        className="cartoon-btn-sm w-full h-10 md:h-11 [@media(max-height:680px)]:h-9 px-3 rounded-2xl bg-gradient-to-b from-[#FFD426] via-[#FBBF24] to-[#F59E0B] text-[#2E1900] font-display text-xs sm:text-sm md:text-base font-bold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
-                      >
-                        <WatchAdIcon className="w-5 h-5 shrink-0" />
-                        <GoldCoinIcon className="w-5 h-5 shrink-0" />
-                        <span>Watch Ad &amp; Earn 250 Coins</span>
-                      </button>
                     </div>
                   </main>
                 </div>
@@ -2095,7 +2022,6 @@ export default function App() {
           bestScore={profile.bestScore}
           deathCount={matchDeathCount}
           autoRespawnPaused={false}
-          adNotice={adNotice}
           onAutoRespawn={executeAutoRespawn}
           onPlayAgain={isMultiplayer ? handlePlayOnline : handlePlaySolo}
           onShareGame={handleShareGame}
@@ -2109,8 +2035,6 @@ export default function App() {
       {activeModal === 'face' && (
         <FaceCustomizerModal
           profile={profile}
-          hasAdblock={false}
-          adNotice={adNotice}
           onLivePreviewChange={(previewUrl, detectedTheme) => {
             demoSceneRef.current?.setCustomFaceTexture?.(previewUrl, true);
             if (detectedTheme) {
@@ -2141,21 +2065,6 @@ export default function App() {
               setCustomFacePreview(previewDataUrl);
               demoSceneRef.current?.setCustomFaceTexture?.(previewDataUrl, true);
             }
-          }}
-          onWatchAdForCoins={() => {
-            triggerRewardedAd(
-              '+250 Free Coins',
-              async () => {
-                const res = await executeVerifiedRewardClaim({
-                  profile: profileRef.current,
-                  rewardType: 'ad_coins_250',
-                });
-                if (applyProgressionOutcome(res, '+250 Coins & +15 XP!')) {
-                  soundEngine.play('coin');
-                }
-              },
-              ''
-            );
           }}
           onSaveCustomFace={(nextCustomFace, previewDataUrl) => {
             soundEngine.play('levelUp');
@@ -2205,7 +2114,6 @@ export default function App() {
             }
           }}
           onClose={() => {
-            setAdNotice('');
             setActiveModal(null);
             const savedEnabled = Boolean(profileRef.current?.customFace?.enabled);
             demoSceneRef.current?.setCustomFaceTexture?.(
@@ -2220,8 +2128,6 @@ export default function App() {
       {activeModal === 'arenas' && (
         <ArenasModal
           profile={profile}
-          hasAdblock={false}
-          adNotice={adNotice}
           onSelectMap={(mapId) => {
             soundEngine.play('click');
             setSelectedMap(mapId);
@@ -2240,31 +2146,7 @@ export default function App() {
             soundEngine.play('coin');
             setSelectedMap(map.id);
           }}
-          onUnlockMapWithAd={(map) => {
-            const needed = Math.max(1, map.unlockAds || 1);
-            const cur = Number(profileRef.current.adProgress?.[`map_${map.id}`] || 0);
-            const nextCount = cur + 1;
-            const unlockedNow = nextCount >= needed;
-            triggerRewardedAd(
-              `Unlock Arena (${nextCount}/${needed})`,
-              async () => {
-                const res = await executeVerifiedRewardClaim({
-                  profile: profileRef.current,
-                  rewardType: 'ad_unlock',
-                  category: 'map',
-                  itemId: map.id,
-                  nextAdCount: nextCount,
-                });
-                if (applyProgressionOutcome(res, unlockedNow ? `Unlocked Arena! +${res.xpAwarded || 0} XP` : `Arena: ${nextCount}/${needed} Ads`)) {
-                  if (unlockedNow) setSelectedMap(map.id);
-                  soundEngine.play(unlockedNow ? 'levelUp' : 'coin');
-                }
-              },
-              ''
-            );
-          }}
           onClose={() => {
-            setAdNotice('');
             setActiveModal(null);
           }}
         />
@@ -2273,8 +2155,6 @@ export default function App() {
       {activeModal === 'armory' && (
         <ArmoryAndTauntModal
           profile={profile}
-          hasAdblock={false}
-          adNotice={adNotice}
           onSelectSkin={(id) => {
             updateProfile({ ...profile, selectedSkin: id });
             trackGameEvent('select_content', { content_type: 'sword', item_id: id });
@@ -2290,34 +2170,10 @@ export default function App() {
             if (!applyProgressionOutcome(res, `Sword Unlocked! +${res.xpAwarded || 0} XP`)) return;
             soundEngine.play('coin');
           }}
-          onUnlockSkinWithAd={(skin) => {
-            const needed = Math.max(1, skin.unlockAds || 1);
-            const cur = Number(profileRef.current.adProgress?.[`skin_${skin.id}`] || 0);
-            const nextCount = cur + 1;
-            const unlockedNow = nextCount >= needed;
-            triggerRewardedAd(
-              `Unlock Sword (${nextCount}/${needed})`,
-              async () => {
-                const res = await executeVerifiedRewardClaim({
-                  profile: profileRef.current,
-                  rewardType: 'ad_unlock',
-                  category: 'skin',
-                  itemId: skin.id,
-                  nextAdCount: nextCount,
-                });
-                if (applyProgressionOutcome(res, unlockedNow ? `Unlocked Sword! +${res.xpAwarded || 0} XP` : `Sword: ${nextCount}/${needed} Ads`)) {
-                  soundEngine.play(unlockedNow ? 'levelUp' : 'coin');
-                }
-              },
-              ''
-            );
-          }}
           onOpenShop={() => {
-            setAdNotice('');
             setActiveModal('shop');
           }}
           onClose={() => {
-            setAdNotice('');
             setActiveModal(null);
           }}
         />
@@ -2326,23 +2182,6 @@ export default function App() {
       {activeModal === 'shop' && (
         <ShopModal
           profile={profile}
-          hasAdblock={false}
-          adNotice={adNotice}
-          onRewardCoins={() => {
-            triggerRewardedAd(
-              '+250 Coins',
-              async () => {
-                const res = await executeVerifiedRewardClaim({
-                  profile: profileRef.current,
-                  rewardType: 'ad_coins_250',
-                });
-                if (applyProgressionOutcome(res, '+250 Coins & +15 XP!')) {
-                  soundEngine.play('coin');
-                }
-              },
-              ''
-            );
-          }}
           onBuyUpgradeWithCoins={async (upg) => {
             const lv = Number(profile.shopUpgrades?.[upg.id] || 0);
             if (lv >= upg.maxLevel) return;
@@ -2358,39 +2197,7 @@ export default function App() {
             if (!applyProgressionOutcome(res, `${upg.name} Lv.${lv + 1}! +${res.xpAwarded || 0} XP`)) return;
             soundEngine.play('levelUp');
           }}
-          onBuyUpgradeWithAd={(upg) => {
-            const prevNow = profileRef.current;
-            const lvNow = Number(prevNow.shopUpgrades?.[upg.id] || 0);
-            if (lvNow >= upg.maxLevel) return;
-            const needed = Math.max(1, upg.adCosts[lvNow] || 1);
-            const cur = Number(prevNow.adProgress?.[`upg_${upg.id}`] || 0);
-            const nextCount = cur + 1;
-            const upgradedNow = nextCount >= needed;
-            triggerRewardedAd(
-              `${upg.name} (${nextCount}/${needed})`,
-              async () => {
-                const res = await executeVerifiedRewardClaim({
-                  profile: profileRef.current,
-                  rewardType: 'ad_unlock',
-                  category: 'upgrade',
-                  itemId: upg.id,
-                  currentUpgradeLevel: lvNow,
-                  nextAdCount: nextCount,
-                });
-                if (
-                  applyProgressionOutcome(
-                    res,
-                    upgradedNow ? `${upg.name} Lv.${lvNow + 1}! +${res.xpAwarded || 0} XP` : `${upg.name}: ${nextCount}/${needed} Ads`
-                  )
-                ) {
-                  soundEngine.play(upgradedNow ? 'levelUp' : 'coin');
-                }
-              },
-              ''
-            );
-          }}
           onClose={() => {
-            setAdNotice('');
             setActiveModal(null);
           }}
         />

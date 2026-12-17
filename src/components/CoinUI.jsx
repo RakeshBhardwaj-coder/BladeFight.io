@@ -54,72 +54,12 @@ export function GoldCoinIcon({ className = 'w-5 h-5' }) {
   );
 }
 
-export function WatchAdIcon({ className = 'w-5 h-5' }) {
-  const uid = useId().replace(/:/g, '');
-  const bodyGrad = `watch-ad-body-${uid}`;
-
-  return (
-    <svg
-      viewBox="0 0 36 36"
-      fill="none"
-      aria-hidden="true"
-      className={`shrink-0 ${className}`}
-    >
-      <defs>
-        <linearGradient id={bodyGrad} x1="5" y1="8" x2="31" y2="31" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#334155" />
-          <stop offset="100%" stopColor="#1E293B" />
-        </linearGradient>
-      </defs>
-
-      {/* Film clapperboard / video ad frame (non-YouTube) */}
-      <rect
-        x="4"
-        y="6.5"
-        width="28"
-        height="24"
-        rx="6"
-        fill={`url(#${bodyGrad})`}
-        stroke="#101521"
-        strokeWidth="2.4"
-      />
-      {/* Top filmstrip header bar */}
-      <path
-        d="M5.2 12.2H30.8V10.5C30.8 8.4 29.1 7.2 27 7.2H9C6.9 7.2 5.2 8.4 5.2 10.5V12.2Z"
-        fill="#0EA5E9"
-      />
-      {/* Diagonal clapper stripes */}
-      <path d="M10.5 7.4L8.2 12.2M16.5 7.4L14.2 12.2M22.5 7.4L20.2 12.2M28 7.6L26 12.2" stroke="#0F172A" strokeWidth="1.9" />
-      <line x1="4.8" y1="12.5" x2="31.2" y2="12.5" stroke="#101521" strokeWidth="2" />
-
-      {/* Crisp golden play triangle inside dark screen */}
-      <path
-        d="M15.2 16.2L23.4 20.8L15.2 25.4V16.2Z"
-        fill="#FFD426"
-        stroke="#101521"
-        strokeWidth="1.7"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
-export function GoldCoinStackIcon({ className = 'w-11 h-11' }) {
-  return (
-    <div className={`relative flex items-center justify-center shrink-0 ${className}`} aria-hidden="true">
-      <GoldCoinIcon className="w-[62%] h-[62%] absolute top-0 left-0 -rotate-12 drop-shadow-[0_2px_0_#0A0E17]" />
-      <GoldCoinIcon className="w-[64%] h-[64%] absolute top-0.5 right-0 rotate-12 drop-shadow-[0_2px_0_#0A0E17]" />
-      <GoldCoinIcon className="w-[74%] h-[74%] relative translate-y-1.5 drop-shadow-[0_3px_0_#0A0E17]" />
-    </div>
-  );
-}
-
 export function CoinTreasuryBadge({
   coins = 0,
   onClick,
   size = 'md',
   showPlus = false,
-  title = 'Add Coins',
+  title = 'Power Boosts',
   className = '',
 }) {
   const formatted = Number(coins || 0).toLocaleString();
